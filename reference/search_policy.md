@@ -64,7 +64,7 @@
   2. **宿主 WebSearch**（联网模式仍无支撑时）：用宿主自带的 WebSearch 工具检索，结果先落 `official-docs/search-results/websearch_raw.json`（统一契约 `{"query": "...", "results": [{"title", "url", "content", "published_at"?, "source"?}]}`；只有标题+链接、没有 content/snippet 的条目会被转换器丢弃，只能当线索），再转换合并：
      ```bash
      python3 scripts/websearch_convert.py official-docs/search-results/websearch_raw.json --query "检索词" -o websearch_converted.json
-     python3 scripts/merge_search_results.py 库内路.json web_路名.json websearch_converted.json --output merged_all.json
+     python3 scripts/merge_search_results.py 库内路.json web_路名.json websearch_converted.json --output merged_<任务>.json
      ```
 - **合并权威优先**：同一材料同时有库内官方记录与外部记录时，官方记录整体胜出（与输入顺序无关）；外部段落、字段、通道标记不进官方卡——`merge_search_results.py` 自动处理，无需手工干预。
 - **引用纪律**：有原段（库内/联网模式）的优先于宿主 WebSearch 结果；引用联网材料前剥离网页模板文字（导航/客服电话/面包屑）；外部材料只补库内缺失的参考线索，核心结论仍以官方材料为主。

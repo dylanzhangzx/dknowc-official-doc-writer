@@ -20,7 +20,7 @@
     结构: { "task": "...", "selected": [ {"type":"政策依据型","标题":"...","源网址":"..."}, ... ] }
     （selected 每篇至少含 type + 标题 或 源网址；标准字段会从合并产物自动映射）
   <正文文件>  = 写作正文 .md/.txt，含 [1][2] 角标
-  <合并产物>  = official-docs/search-results/merged_all.json（或等价 --clean 同构文件）
+  <合并产物>  = official-docs/search-results/merged_<任务>.json（或等价 --clean 同构文件；文件名须带任务标识）
 
 输出：
   溯源 JSON（与 check_materials.py / source_note_html.py 字段契约一致）
@@ -320,7 +320,7 @@ def main() -> int:
     parser = argparse.ArgumentParser(description="从素材清单+正文+合并产物装配溯源 JSON")
     parser.add_argument("materials_list", nargs="?", help="素材清单 JSON（official-docs/input/materials_<任务>.json）")
     parser.add_argument("body_file", nargs="?", help="正文文件（带 [n] 角标）")
-    parser.add_argument("merged_json", nargs="?", help="合并产物 JSON（merged_all.json 或 --clean 同构）")
+    parser.add_argument("merged_json", nargs="?", help="合并产物 JSON（merged_<任务>.json 或 --clean 同构）")
     parser.add_argument("--title", default="", help="报告标题（用于溯源 JSON 的 title 字段）")
     parser.add_argument("--question", default="", help="用户原始问题全文（写入溯源 JSON 顶层 question；"
                                                       "溯源报告顶部展示完整原问题，供报告独立使用）")

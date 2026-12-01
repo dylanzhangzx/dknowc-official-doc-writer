@@ -5,7 +5,7 @@
 self_check / recalled_materials / 标准字段，导致核验报告单多项"未记录"。本脚本在生成 HTML 前强制校验：
 
   1. 材料来源可回溯：每条 materials / recalled_materials 的标题/源网址能在
-     合并产物（merged_all.json 或等价 --clean 同构文件）中找到对应；
+     合并产物（merged_<任务>.json 或等价 --clean 同构文件）中找到对应；
   2. 字段完整性：materials 必须带 excerpts / type（source_url 允许缺省——接口未返回时
      按规则不填、不猜测），recalled_materials 非空；
   3. 角标对应：document_content 的 [n] 角标与 materials 一一对应，无越界；
@@ -622,7 +622,7 @@ def main() -> int:
     parser = argparse.ArgumentParser(description="校验溯源核验报告 JSON 完整性")
     parser.add_argument("trace_json", help="溯源核验报告 JSON（official-docs/input/）")
     parser.add_argument("merged_json", nargs="?", default=None,
-                        help="合并产物 JSON（merged_all.json 或 --clean 同构文件）；缺省尝试 auto 查找")
+                        help="合并产物 JSON（merged_<任务>.json 或 --clean 同构文件）；缺省仅在候选唯一时自动查找")
     parser.add_argument("--list-fields", action="store_true", help="只打印溯源 JSON 字段清单")
     args = parser.parse_args()
 
@@ -640,13 +640,21 @@ def main() -> int:
 
     merged_path = args.merged_json
     if not merged_path:
-        # 自动查找最近合并产物
+        # 自动查找合并产物：仅当候选唯一时才采用。技能目录可能被多会话并行共享，
+        # 多候选时"取最新"会拿到其他会话的合并产物（校验结果错乱），必须显式指定。
         candidates = sorted(
             (SKILL_ROOT / "official-docs" / "search-results").glob("merged*.json"),
             key=lambda p: p.stat().st_mtime, reverse=True,
         )
         if not candidates:
             raise SystemExit("错误：未找到合并产物 JSON，请显式传入 <合并产物JSON>")
+        if len(candidates) > 1:
+            names = "、".join(c.name for c in candidates[:8])
+            raise SystemExit(
+                f"错误：检测到 {len(candidates)} 个合并产物候选（{names}），无法确定属于本任务。\n"
+                "多会话并行时严禁依赖自动查找——请显式传入本任务的合并产物路径："
+                "python3 scripts/check_materials.py <溯源JSON> <本任务合并产物JSON>"
+            )
         merged_path = str(candidates[0])
     merged = load_json(Path(merged_path).expanduser())
 
