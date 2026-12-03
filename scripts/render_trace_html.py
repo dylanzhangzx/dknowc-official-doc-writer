@@ -30,7 +30,7 @@ import sys
 import unicodedata
 from datetime import datetime
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, Iterable, List, Optional, Tuple
 from run_paths import RunPathError, resolve_input_path, resolve_output_path, resolve_run_dir
 import chart_embed  # 图表渲染共享模块（1.0.1，opt-in：传 --charts-json 才画）
 import trust_digest  # 核验记录指纹（1.0.1，--verify-file 的失效检测）
@@ -64,6 +64,9 @@ DEFAULT_CONFIG: Dict[str, Any] = {
         "step1_fallback": "通用检索",
         "internal_token_filter": ["联网", "公开网络", "宿主 WebSearch"],
         "user_facing_replacements": [],
+        # 1.0.3：措辞表语义。replace = 配置整体覆盖内置表（默认，等价 1.0.2 行为）；
+        # append = 内置表 + 配置（同词配置优先）。配置为 [] 时两种模式都继承内置表。
+        "user_facing_replacements_mode": "replace",
     },
     "selfcheck": {
         "labels": {
@@ -75,10 +78,19 @@ DEFAULT_CONFIG: Dict[str, Any] = {
         }
     },
     # 1.0.2 两轨验收：Agent 轨要求"结论 + 可回查证据"；关掉 require_evidence 退回 1.0.1 行为
-    "agent_track": {"enabled": True, "require_evidence": True},
+    "agent_track": {"enabled": True, "require_evidence": True, "require_complete": True},
     # 官方外部信源白名单（1.0.2 配置化）：法定机构自有域名，政府域名之外的第二条官方判据。
     # 业务 Skill 可在 config 里增删（如属地公积金局/立法会等）。
     "official_host_allow": ["mpfa.org.hk"],
+    # 1.0.3：白名单语义。replace = 配置整体替换默认（默认，等价 1.0.2 行为；
+    # 此时配 [] 表示"不使用任何白名单"，是显式拒绝）；merge = 配置与默认求并集。
+    "official_host_allow_mode": "replace",
+    # 1.0.3：答案首行升格为报告标题的启发式开关。auto = 启用（默认，等价 1.0.2）；
+    # off = 不升格，标题用 config.brand.default_page_title（或缺省"溯源核验报告"）。
+    "title_promotion": "auto",
+    # 1.0.3：引用识别严格模式。true = [n] 只有在 n 属于本次材料集合时才算角标，
+    # 否则按正文保留（避免"依据[12]"这类文号被误删/误绑）；false = 1.0.2 行为。
+    "citation_strict_ids": True,
     "stage": {"enable": False, "labels": {}},
     "charts": {"enable": True},
     "verify": {"enabled": True, "required": False, "compare_digests": True},
@@ -99,9 +111,18 @@ def _deep_merge(base: Dict[str, Any], override: Dict[str, Any]) -> Dict[str, Any
 
 
 def apply_config(override: Optional[Dict[str, Any]]) -> None:
-    """载入业务 Skill 配置（缺省键回退默认值）。"""
+    """载入业务 Skill 配置（缺省键回退默认值）。
+
+    1.0.3：`selfcheck.labels` 是「整套标签集」语义——配了就**整体替换**，不能与默认五项
+    深合并。此前深合并会让配了五项的产品实际生效 10 项（默认 5 + 自定义 5），
+    且出现两个同名「事实有据」互相覆盖；自检齐全校验按生效项数计，会因此永远无法满足。
+    """
     global CONFIG
-    CONFIG = _deep_merge(DEFAULT_CONFIG, override or {})
+    override = override or {}
+    CONFIG = _deep_merge(DEFAULT_CONFIG, override)
+    _labels = ((override.get("selfcheck") or {}).get("labels"))
+    if isinstance(_labels, dict) and _labels:
+        CONFIG.setdefault("selfcheck", {})["labels"] = {str(k): str(v) for k, v in _labels.items()}
 
 
 def load_config(path: Optional[str]) -> Dict[str, Any]:
@@ -196,10 +217,19 @@ def normalize_citations(text: str) -> str:
     return re.sub(r"\[\^?(\d+)\^?\]", r"[\1]", text)
 
 
-def strip_citation_markers(text: str) -> str:
+def strip_citation_markers(text: str, valid_ids: Optional[Iterable[str]] = None) -> str:
+    """去掉正文角标，输出便于二次编辑的干净正文。
+
+    1.0.3：中文方括号【n】不再删除——它在法律/税务语料里常作条款序号，删除即丢失交付稿信息。
+    valid_ids 给出时只删材料集合内的 [n]，集合外的 [n] 按正文保留（"依据[12]"不当角标）。
+    """
     text = strip_tags(text)
-    text = re.sub(r"【\s*\d+\s*】", "", text)
-    text = re.sub(r"\[\^?\d+\^?\]", "", text)
+    allowed = None if valid_ids is None else {str(v) for v in valid_ids}
+
+    def _drop(match: "re.Match[str]") -> str:
+        return "" if allowed is None or match.group(1) in allowed else match.group(0)
+
+    text = re.sub(r"\[\^?(\d+)\^?\]", _drop, text)
     text = re.sub(r"[ \t]+(\n)", r"\1", text)
     text = re.sub(r"\n{3,}", "\n\n", text)
     return text.strip() + ("\n" if text.strip() else "")
@@ -379,13 +409,26 @@ OFFICIAL_HOST_ALLOW = ("mpfa.org.hk",)
 
 
 def official_host_allow() -> Tuple[str, ...]:
-    """官方外部信源白名单（法定机构自有域名），config 可覆盖。"""
+    """官方外部信源白名单（法定机构自有域名）。
+
+    1.0.3 契约：
+    - mode=replace（默认，等价 1.0.2）：配置整体替换默认；配 [] 表示**显式拒绝**（不使用白名单）。
+    - mode=merge：配置与默认求并集。
+    - 未配置或类型非法：回落默认，并对非法类型打一条 stderr 告警（不再静默）。
+    """
+    mode = str(CONFIG.get("official_host_allow_mode") or "replace").strip().lower()
+    if "official_host_allow" not in CONFIG:
+        return OFFICIAL_HOST_ALLOW
     values = CONFIG.get("official_host_allow")
-    if isinstance(values, (list, tuple)):
-        cleaned = tuple(str(v).strip().lower() for v in values if str(v).strip())
-        if cleaned:
-            return cleaned
-    return OFFICIAL_HOST_ALLOW
+    if not isinstance(values, (list, tuple)):
+        print("warn: official_host_allow 类型应为列表，已回落默认白名单"
+              f"（实际 {type(values).__name__}）", file=sys.stderr)
+        return OFFICIAL_HOST_ALLOW
+    cleaned = tuple(dict.fromkeys(
+        str(v).strip().lower() for v in values if str(v).strip()))
+    if mode == "merge":
+        return tuple(dict.fromkeys(cleaned + OFFICIAL_HOST_ALLOW))
+    return cleaned   # replace：空列表即显式拒绝
 # 机构名判据：必须以机关后缀结尾（避免"外部站""编辑部"这类词误判为官方）。
 # 发布机构字段用全表；标题判据用收窄表——去掉"局/厅/署"单字后缀，
 # 媒体标题（"XX税务局通报…"发在媒体站）不再被单字"局"误判官方；"管理局/总局/金管局"
@@ -619,13 +662,31 @@ def extract_question(payload: Dict[str, Any]) -> str:
     return first_str(payload.get("question"), payload.get("问题"), payload.get("query"))
 
 
-def citation_ids(answer: str) -> List[str]:
+def citation_ids(answer: str, valid_ids: Optional[Iterable[str]] = None) -> List[str]:
+    """按出现顺序取角标编号。给出 valid_ids 时只认集合内的编号（1.0.3 严格模式）。"""
     ids: List[str] = []
+    allowed = None if valid_ids is None else {str(v) for v in valid_ids}
     for match in re.finditer(r"\[(\d+)\]", answer):
         item = match.group(1)
+        if allowed is not None and item not in allowed:
+            continue
         if item not in ids:
             ids.append(item)
     return ids
+
+
+def citation_strict() -> bool:
+    return bool(CONFIG.get("citation_strict_ids", True))
+
+
+# 章节序号形态：中文序号「一、」或「第X章/条/款/项」——这类首行是章节标题，不是文档标题
+SECTION_HEAD_RE = re.compile(
+    r"^(?:[一二三四五六七八九十百零〇]+[、.．]|第[一二三四五六七八九十百零〇\d]+[章节条款项])")
+
+
+def title_promotion_enabled() -> bool:
+    """答案首行升格为报告标题的开关（auto/off）。"""
+    return str(CONFIG.get("title_promotion") or "auto").strip().lower() != "off"
 
 
 # ============================================================
@@ -672,10 +733,24 @@ CHECKABLE_PATTERNS = (
 )
 
 
-def has_checkable_element(text: Any) -> bool:
-    """证据里是否至少有一处可回查的要素（编号/条款/文号/日期/标准号）。"""
+def has_checkable_element(text: Any, valid_ids: Optional[Iterable[str]] = None) -> bool:
+    """证据里是否至少有一处可回查的要素（编号/条款/文号/日期/标准号）。
+
+    1.0.3：给出 valid_ids 时，`[n]` 只有在 n 属于本次材料集合时才算要素——
+    裸角标（含材料集合里不存在的编号）不再能单独充当证据。
+    """
     value = str(text or "")
-    return any(pattern.search(value) for pattern in CHECKABLE_PATTERNS)
+    allowed = None if valid_ids is None else {str(v) for v in valid_ids}
+    for index, pattern in enumerate(CHECKABLE_PATTERNS):
+        if not pattern.search(value):
+            continue
+        if index == 0 and allowed is not None:
+            # 首条即 [n]：必须命中真实材料编号
+            if any(cid in allowed for cid in re.findall(r"\[(\d+)\]", value)):
+                return True
+            continue
+        return True
+    return False
 
 
 def agent_track_config() -> Dict[str, Any]:
@@ -698,7 +773,8 @@ def _normalize_verdict(raw: Any) -> str:
     return "none"
 
 
-def parse_agent_check(raw: Any, require_evidence: bool = True) -> Dict[str, Any]:
+def parse_agent_check(raw: Any, require_evidence: bool = True,
+                      valid_ids: Optional[Iterable[str]] = None) -> Dict[str, Any]:
     """把一项（Agent 轨）自检解析为结构化结果。
 
     支持新旧两种写法：
@@ -734,10 +810,20 @@ def parse_agent_check(raw: Any, require_evidence: bool = True) -> Dict[str, Any]
     # verdict = pass：必须有可核对证据，否则只作"证据不足"，不计通过
     if require_evidence:
         joined = "；".join(evidence)
-        if not joined.strip() or not has_checkable_element(joined):
+        if not joined.strip() or not has_checkable_element(joined, valid_ids):
+            # 1.0.3：证据不足给稳定原因码，便于编排脚本分支处理与审核举证
+            if not joined.strip():
+                code, why = "evidence_empty", "证据为空"
+            else:
+                allowed = None if valid_ids is None else {str(v) for v in valid_ids}
+                bare = re.findall(r"\[(\d+)\]", joined)
+                if allowed is not None and bare and not any(cid in allowed for cid in bare):
+                    code, why = "unknown_material_id", "证据里的材料编号不在本次材料集合中"
+                else:
+                    code, why = "no_checkable", "未给出材料编号/条款号/文号/日期/标准号等可回查要素"
             return {"verdict": "pass", "status": "evidence_missing", "basis": basis,
-                    "evidence": evidence,
-                    "missing": "证据不足：未给出材料编号/条款号/文号/日期/标准号等可回查要素"}
+                    "evidence": evidence, "code": code,
+                    "missing": f"证据不足（{code}）：{why}"}
     return {"verdict": "pass", "status": "pass", "basis": basis,
             "evidence": evidence, "missing": ""}
 
@@ -768,10 +854,17 @@ def user_facing_text(text: str) -> str:
     二次替换成"检索来源检索"）。配置的规则优先，未配置用默认表。
     """
     out = str(text or "")
-    configured = (CONFIG.get("channels") or {}).get("user_facing_replacements") or []
+    channels_cfg = CONFIG.get("channels") or {}
+    configured = channels_cfg.get("user_facing_replacements") or []
     pairs = [(str(x[0]), str(x[1])) for x in configured if isinstance(x, (list, tuple)) and len(x) >= 2]
+    mode = str(channels_cfg.get("user_facing_replacements_mode") or "replace").strip().lower()
+    if mode == "append":
+        # 1.0.3：配置项在前 + 内置表追加（同词以配置为准；setdefault 取先出现的）
+        pairs = pairs + list(USER_FACING_REPLACEMENTS)
+    elif not pairs:
+        pairs = list(USER_FACING_REPLACEMENTS)
     mapping = {}
-    for src, dst in (pairs or USER_FACING_REPLACEMENTS):
+    for src, dst in pairs:
         mapping.setdefault(str(src), str(dst))
     if not mapping:
         return out
@@ -779,13 +872,15 @@ def user_facing_text(text: str) -> str:
     return pattern.sub(lambda m: mapping[m.group(0)], out)
 
 
-def normalize_self_check(raw: Any) -> Optional[Dict[str, Dict[str, Any]]]:
+def normalize_self_check(raw: Any,
+                         valid_ids: Optional[Iterable[str]] = None) -> Optional[Dict[str, Dict[str, Any]]]:
     """把 selfCheck / agentCheck 归一化为逐项结构化结果（两轨验收）。"""
     if not isinstance(raw, dict):
         return None
     items: Dict[str, Dict[str, Any]] = {}
     labels = selfcheck_labels()
-    require_evidence = bool(agent_track_config().get("require_evidence", True))
+    track = agent_track_config()
+    require_evidence = bool(track.get("require_evidence", True)) and bool(track.get("enabled", True))
     for key, value in raw.items():
         # 只认配置里的自检键（英文 key 或与显示名相同的中文键）；白名单外的多余键
         # （如 Agent 自行追加的"备注"等描述性键）不构成核验项，直接忽略不计入。
@@ -798,7 +893,7 @@ def normalize_self_check(raw: Any) -> Optional[Dict[str, Dict[str, Any]]]:
                     break
         if not label:
             continue
-        parsed = parse_agent_check(value, require_evidence=require_evidence)
+        parsed = parse_agent_check(value, require_evidence=require_evidence, valid_ids=valid_ids)
         parsed["basis"] = user_facing_text(parsed.get("basis") or "")
         parsed["evidence"] = [user_facing_text(x) for x in (parsed.get("evidence") or [])]
         items[label] = parsed
@@ -828,9 +923,12 @@ def compute_verification(answer: str, sources: List[Dict[str, str]], payload: Di
     trace_passed = len(cited_sources) - len(bad_ids)
 
     # ② 引用绑定：正文角标与来源卡一一对应（按角标出现次数计，与用户在正文中数到的一致）
-    cited = citation_ids(answer)
-    all_marks = re.findall(r"\[(\d+)\]", answer)
     source_ids = {s["id"] for s in sources}
+    # 1.0.3 严格模式：只有命中本次材料的 [n] 才算角标；集合外的方括号数字按正文处理
+    _strict = citation_strict()
+    cited = citation_ids(answer, source_ids if _strict else None)
+    all_marks = [cid for cid in re.findall(r"\[(\d+)\]", answer)
+                 if not _strict or cid in source_ids]
     unbound_ids = [cid for cid in cited if cid not in source_ids]
     unbound = [cid for cid in unbound_ids for _ in range(all_marks.count(cid))]
     no_citation = bool(sources) and not cited
@@ -855,22 +953,37 @@ def compute_verification(answer: str, sources: List[Dict[str, str]], payload: Di
     for holder in (payload, payload.get("content") if isinstance(payload.get("content"), dict) else {}):
         self_check_raw = self_check_raw or holder.get("selfCheck") or holder.get("self_check") \
             or holder.get("agentCheck") or holder.get("agent_check")
-    self_items = normalize_self_check(self_check_raw)
-    self_check = None
-    if self_items:
-        passed = sum(1 for item in self_items.values() if item.get("status") == "pass")
-        failed = sum(1 for item in self_items.values() if item.get("status") == "fail")
-        pending = sum(1 for item in self_items.values() if item.get("status") == "pending")
-        evidence_missing = [label for label, item in self_items.items()
-                            if item.get("status") == "evidence_missing"]
-        # 状态只由显式 fail 决定：none（值无法识别，如描述性文本）不拖垮结论；
-        # evidence_missing（声明通过但无可回查证据）单独点名，按结构违约拦在交付前。
-        self_check = {"items": self_items, "passed": passed, "total": len(self_items), "failed": failed,
-                      "pending": pending, "evidence_missing": evidence_missing,
-                      "status": "fail" if failed else "pass"}
+    self_items = normalize_self_check(self_check_raw, source_ids if _strict else None) or {}
+    # 1.0.3：分母固定为**配置应有项数**，不再用"实际提交项数"——
+    # 否则只交 1 项也会显示 1/1 满分（AI 验收形同虚设）。
+    expected_labels = list(dict.fromkeys(label for _, label in self_check_items()))
+    # 1.0.3：可按阶段声明"本阶段应有哪些项"（如 PPT 提纲版四项、成稿版五项）。
+    # 分母仍是配置全量；齐全校验只要求 required 子集。
+    _required_cfg = agent_track_config().get("required_labels")
+    required_labels = ([str(x) for x in _required_cfg if str(x).strip()]
+                       if isinstance(_required_cfg, (list, tuple)) and _required_cfg
+                       else expected_labels)
+    passed = sum(1 for item in self_items.values() if item.get("status") == "pass")
+    failed = sum(1 for item in self_items.values() if item.get("status") == "fail")
+    pending = sum(1 for item in self_items.values() if item.get("status") == "pending")
+    evidence_missing = [label for label, item in self_items.items()
+                        if item.get("status") == "evidence_missing"]
+    # 未执行 = 该项压根没提交，或提交了但状态认不出（散文/描述性文本）。
+    # pending（待人工复核）是"做了但未最终确认"，**不算未执行**——否则 AI 会被逼着全写 pass。
+    missing_items = [label for label in required_labels
+                     if label not in self_items or self_items[label].get("status") == "none"]
+    if failed:
+        sc_status = "fail"
+    elif not self_items:
+        sc_status = "missing"
+    elif missing_items:
+        sc_status = "incomplete"
     else:
-        self_check = {"items": {}, "passed": 0, "total": len(self_check_items()), "failed": 0,
-                      "pending": 0, "evidence_missing": [], "status": "missing"}
+        sc_status = "pass"
+    self_check = {"items": self_items, "passed": passed, "total": len(expected_labels),
+                  "received": len(self_items), "failed": failed,
+                  "pending": pending, "evidence_missing": evidence_missing,
+                  "missing": missing_items, "required": required_labels, "status": sc_status}
 
     # 1.0.2：脚本不再做任何内容判断（数字/标准号/地域/缺席/金额/措辞均归 AI）。
 
@@ -922,11 +1035,21 @@ def compute_verification(answer: str, sources: List[Dict[str, str]], payload: Di
     # 自检显式"未通过"纳为报告级否决项：不能自检失败还顶部打绿章。
     # 1.0.2：声明通过但没有可回查证据 = 结构不合规（contract 违约），同样拦在交付前；
     # pending（待人工复核）不算未通过，允许出报告。
-    self_check_ok = (self_check["status"] != "fail") and not (self_check.get("evidence_missing") or [])
+    _track = agent_track_config()
+    _track_enabled = bool(_track.get("enabled", True))
+    _require_complete = bool(_track.get("require_complete", True))
+    # 1.0.3：整轨关闭时不自带否决（产品显式选择"不用 Agent 轨"），呈现层显示"已关闭"。
+    # 默认 require_complete=True：自检缺失/缺项/无法识别一律视为"没做验收"，拦在交付前。
+    if not _track_enabled:
+        self_check_ok = True
+    else:
+        self_check_ok = (self_check["status"] != "fail") and not (self_check.get("evidence_missing") or [])
+        if _require_complete and (not self_items or (self_check.get("missing") or [])):
+            self_check_ok = False
     # 1.0.2 两轨验收汇总：脚本轨（上面各指标）+ Agent 轨（五项自检与证据）
     agent_track = {
-        "enabled": bool(agent_track_config().get("enabled", True)),
-        "require_evidence": bool(agent_track_config().get("require_evidence", True)),
+        "enabled": _track_enabled,
+        "require_evidence": bool(_track.get("require_evidence", True)) and _track_enabled,
         "total": self_check["total"],
         "passed": self_check["passed"],
         "failed": self_check["failed"],
@@ -946,9 +1069,15 @@ def compute_verification(answer: str, sources: List[Dict[str, str]], payload: Di
         reasons.append(f"有 {len(unbound)} 处角标找不到对应来源文章")
     if uncitable:
         reasons.append(f"有 {len(uncitable)} 条正文依据为不可引用材料（版本索引/无正文）")
-    if self_check["status"] == "fail":
+    if _track_enabled and self_check["status"] == "fail":
         reasons.append("AI 验收有未通过项")
-    if self_check.get("evidence_missing"):
+    if _track_enabled and _require_complete:
+        if not self_items:
+            reasons.append("AI 验收未执行（未提交自检结果）")
+        elif self_check.get("missing"):
+            _miss = "、".join(self_check["missing"][:5])
+            reasons.append(f"AI 验收不完整：{len(self_check['missing'])}/{self_check['total']} 项未执行（{_miss}）")
+    if _track_enabled and self_check.get("evidence_missing"):
         reasons.append("AI 验收有声明通过但无可回查证据的项")
     if not verify_ok:
         reasons.extend(verify_state["notes"] or ["域内核验未通过"])
@@ -974,11 +1103,49 @@ def compute_verification(answer: str, sources: List[Dict[str, str]], payload: Di
         "self_check": self_check,
         "agent_track": agent_track,
         "verify": verify_state,
+        # 1.0.3：策略实况（审计用）。配置写错/被忽略时可从报告核验单里查到真实生效值
+        "policy": {
+            "official_host_allow_effective": list(official_host_allow()),
+            "official_host_allow_mode": str(CONFIG.get("official_host_allow_mode") or "replace"),
+            "citation_strict_ids": _strict,
+            "title_promotion": str(CONFIG.get("title_promotion") or "auto"),
+        },
         "manual_checks": list(dict.fromkeys(
             [str(x) for x in (payload.get("verificationChecks") or payload.get("verification_checks") or []) if str(x).strip()]
             + verify_manual
         )),
     }
+
+
+def verification_exit_code(verification: Dict[str, Any]) -> int:
+    """两轨验收未通过时的细分退出码（1.0.3）。
+
+    0  通过；1  未通过（兼容保留，正常不再返回）；2  参数/路径/输入错误
+    10 角标绑不上（无角标 / 角标指向不存在的材料）
+    11 正文依据缺摘录或为不可引用材料
+    12 AI 验收有显式未通过项
+    13 AI 验收声明通过但证据不可回查
+    14 域内核验未通过 / 记录指纹失效
+    15 AI 验收未执行或不完整（自检缺失/缺项/无法识别）
+    优先报"最具体的成因"：域内 > AI 否决 > 未执行 > 证据 > 摘录 > 角标。
+    """
+    verify_state = verification.get("verify") or {}
+    if verify_state.get("hard"):
+        return 14
+    track = verification.get("agent_track") or {}
+    self_check = verification.get("self_check") or {}
+    if track.get("enabled", True):
+        if self_check.get("status") == "fail":
+            return 12
+        if track.get("require_complete", True) and (
+                not self_check.get("items") or self_check.get("missing")):
+            return 15
+        if self_check.get("evidence_missing"):
+            return 13
+    trace = verification.get("traceability") or {}
+    if trace.get("uncitable") or trace.get("missing_excerpts"):
+        return 11
+    return 10
 
 
 # ============================================================
@@ -1138,7 +1305,15 @@ def is_markdown_table_separator(line: str) -> bool:
 
 
 def split_markdown_table_row(line: str) -> List[str]:
-    return [cell.strip() for cell in line.strip().strip("|").split("|")]
+    """按未转义的竖线切分单元格，并把 \\| 还原成 |（1.0.3）。
+
+    此前直接 line.split("|")：`不含税\\|含税` 会被切成两格、并残留反斜杠，
+    口径表在税务/法律/公文里是高频写法，必须按 Markdown 转义语义处理。
+    """
+    body = re.sub(r"^\s*\|", "", line.strip())
+    body = re.sub(r"(?<!\\)\|\s*$", "", body)
+    cells = re.split(r"(?<!\\)\|", body)
+    return [cell.strip().replace("\\|", "|") for cell in cells]
 
 
 def render_markdown_table(lines: List[str], citation_repl) -> str:
@@ -1281,14 +1456,24 @@ def parse_answer_blocks(answer: str, valid_ids: set, chip_map: Optional[Dict[str
         """按块构造角标替换器：同段同材料只保留最后一次出现的角标（前处整体删除），
         最后一处挂数字角标 + 引文胶囊——一段中同一材料只出现一次。
         正文页（strip_cites=True）直接删掉全部角标，输出干净正文。"""
+        # 1.0.3 严格模式：不在本次材料集合里的 [n] 不当作角标，原样留在正文
+        # （"依据[12]"这类文号不再被删、也不再渲染成红色未绑定角标）
+        allowed = None if valid_ids is None else {str(v) for v in valid_ids}
+
+        def _is_citation(cid: str) -> bool:
+            return allowed is None or cid in allowed
+
         if strip_cites:
-            return lambda match: ""
+            return lambda match: "" if _is_citation(match.group(1)) else match.group(0)
         remaining: Dict[str, int] = {}
         for cid in re.findall(r"\[(\d+)\]", block_text):
-            remaining[cid] = remaining.get(cid, 0) + 1
+            if _is_citation(cid):
+                remaining[cid] = remaining.get(cid, 0) + 1
 
         def repl(match: re.Match[str]) -> str:
             cid = match.group(1)
+            if not _is_citation(cid):
+                return match.group(0)
             remaining[cid] = max(0, remaining.get(cid, 1) - 1)
             if remaining[cid] > 0:
                 return ""
@@ -1314,12 +1499,22 @@ def parse_answer_blocks(answer: str, valid_ids: set, chip_map: Optional[Dict[str
         # （避免胶囊把句号挤到下一行孤悬，对齐深知晓原型"…内容。～出处"形态）
         # 连续角标序列须整体换位（如 [13][14]；），否则标点被夹在两个胶囊中间
         block = re.sub(r"((?:\[\d+\])+)([。；，、！？：；,.])", r"\2\1", block)
-        ids = [] if strip_cites else citation_ids(block)
+        # 1.0.3：Markdown 引用块不单独渲染，但至少剥掉行首 > 前缀，
+        # 不让字面 ">" 出现在交付报告里（既有裁决不变：不生成 blockquote）
+        if block.startswith(">"):
+            block = block.lstrip(">").strip()
+        _ids_allowed = ({str(v) for v in valid_ids} if citation_strict() else None)
+        ids = [] if strip_cites else citation_ids(block, _ids_allowed)
         repl = make_block_repl(block)
         heading_match = re.match(r"^(#{1,4})\s+(.+)$", block)
         if heading_match:
+            # 1.0.3：标题不参与角标识别——此前标题里的 cites 计入"本章引用"却不渲染，
+            # 导致徽标计数与页面所见不一致。角标从标题文本剥掉，集合外的方括号按正文保留。
+            _head = re.sub(r"\[\^?(\d+)\^?\]",
+                           lambda m: "" if (_ids_allowed is None or m.group(1) in _ids_allowed) else m.group(0),
+                           heading_match.group(2).strip())
             blocks.append({"kind": "heading", "level": len(heading_match.group(1)),
-                           "text": heading_match.group(2).strip(), "cites": ids, "repl": repl})
+                           "text": _head, "cites": [], "repl": repl})
             idx += 1
         elif "|" in block and idx + 1 < len(lines) and is_markdown_table_separator(lines[idx + 1]):
             table_lines = [block, lines[idx + 1].strip()]
@@ -1329,7 +1524,7 @@ def parse_answer_blocks(answer: str, valid_ids: set, chip_map: Optional[Dict[str
                 idx += 1
             repl = make_block_repl("\n".join(table_lines))
             blocks.append({"kind": "table", "html": render_markdown_table(table_lines, repl),
-                           "cites": [] if strip_cites else citation_ids("\n".join(table_lines))})
+                           "cites": [] if strip_cites else citation_ids("\n".join(table_lines), _ids_allowed)})
         elif block in {"---", "***"}:
             blocks.append({"kind": "hr", "html": '<hr class="doc-divider">', "cites": []})
             idx += 1
@@ -1535,7 +1730,11 @@ def render_verify_panel(v: Dict[str, Any]) -> str:
             parts.append(item["missing"])
         return " ｜ ".join(parts)
 
-    if sc["status"] == "pass":
+    if not at.get("enabled", True):
+        # 1.0.3：Agent 轨被显式关闭——如实说明"已关闭"，不伪装成"未记录"或"通过"
+        sc_html = ('<div class="vi"><span class="s none">— AI 验收 已关闭</span>'
+                   '<span class="d">该产品配置 agent_track.enabled=false，本轨不参与判定</span></div>')
+    elif sc["status"] == "pass":
         clean = not am and not pend
         cls = "ok" if clean else "warn"
         mark = "✓" if clean else "◐"
@@ -1567,9 +1766,25 @@ def render_verify_panel(v: Dict[str, Any]) -> str:
             selfcheck_notes_html = (
                 f'<details class="v-checks"><summary>查看 AI 验收明细（{len(items)} 项）</summary>'
                 f'<ul>{_li}</ul></details>')
+    elif sc["status"] == "incomplete":
+        miss = "、".join((sc.get("missing") or [])[:4])
+        more = "…" if len(sc.get("missing") or []) > 4 else ""
+        sc_html = (f'<div class="vi"><span class="s fail">✗ AI 验收 {sc["received"]}/{total} 项已执行</span>'
+                   f'<span class="d">未执行：{esc(miss)}{more}——自检不完整不放行</span></div>')
     else:
-        sc_html = '<div class="vi"><span class="s none">— AI 验收 未记录</span>' \
-                  '<span class="d">本次输入没有写入 Agent 验收结论</span></div>'
+        sc_html = '<div class="vi"><span class="s fail">✗ AI 验收 未执行</span>' \
+                  '<span class="d">本次输入没有自检结论，验收轨未执行，报告不放行</span></div>'
+
+    policy = v.get("policy") or {}
+    policy_html = ""
+    if policy:
+        _bits = []
+        _allow = policy.get("official_host_allow_effective") or []
+        _bits.append("官方信源白名单：" + ("、".join(str(x) for x in _allow) if _allow else "未启用"))
+        _bits.append("白名单模式：" + str(policy.get("official_host_allow_mode") or "replace"))
+        _bits.append("引用严格模式：" + ("开" if policy.get("citation_strict_ids") else "关"))
+        policy_html = ('<div class="v-checks" style="margin-top:8px">'
+                       f'<span class="small muted">生效策略 ｜ {" ｜ ".join(esc(b) for b in _bits)}</span></div>')
 
     manual = ""
 
@@ -1577,6 +1792,7 @@ def render_verify_panel(v: Dict[str, Any]) -> str:
     <div class="verify {state}">
       <div class="v-head"><span class="v-shield">{'✓' if ov['passed'] else '!'}</span>{esc(ov['label'])}{stamp}</div>
       {reasons_html}
+      {policy_html}
       <div class="v-grid">
         <div class="vi" style="grid-column:1/-1"><span class="s none">结构核验</span><span class="d">报告结构自检：依据溯源 / 引用对应 / 材料新旧</span></div>
         {tr_html}{bd_html}{fr_html}{verify_html}
@@ -1871,7 +2087,10 @@ def render_process_bar(stats: Dict[str, Any], verification: Dict[str, Any]) -> s
     # 未传不显示（如实，不虚构）
     rn = stats.get("research_notes") or {}
     rn_bits = ""
-    if rn.get("facts") is not None:
+    if rn.get("warning"):
+        # 1.0.3：识别不到命名节时如实标注"未识别"，不把 0 当成事实判断
+        rn_bits = f"研究资料未识别到表格（{esc(rn['warning'])}）｜ "
+    elif rn.get("facts") is not None:
         rn_bits = f"研究资料 {rn['facts']} 项事实 · {rn.get('calibers', 0)} 项口径 ｜ "
 
     return f"""
@@ -2911,9 +3130,10 @@ def render_html(payload: Dict[str, Any], title: str, answer_override: str = "", 
     # 不以句读结尾），升格为 `# 标题` 行——文头标题、章节卡、TOC、图表锚点全链路随 heading
     # 自然工作，标题行不再在正文重复渲染（2026-10-14 修复：实测纯文本首行答案的报告页
     # 文头显示"溯源核验报告：溯源核验报告"、图表锚点随之失配）
-    if not re.search(r"(?m)^#{1,4}\s", answer):
+    if title_promotion_enabled() and not re.search(r"(?m)^#{1,4}\s", answer):
         _first = next((ln.strip() for ln in answer.splitlines() if ln.strip()), "")
         if (_first and len(_first) <= 60 and not re.match(r"^[-*>|#\d|\|]", _first)
+                and not SECTION_HEAD_RE.match(_first)
                 and not _first.endswith(("。", "；", "！", "？", "!", "?", ".", ";"))):
             _rest = answer[answer.index(_first) + len(_first):].lstrip("\n")
             answer = f"# {_first}\n{_rest}"
@@ -2935,7 +3155,7 @@ def render_html(payload: Dict[str, Any], title: str, answer_override: str = "", 
               file=sys.stderr)
         for _r in _reasons:
             print(f"  - {_r}", file=sys.stderr)
-        raise SystemExit(1)
+        raise SystemExit(verification_exit_code(verification))
     process_stats = compute_process_stats(sources, answer, calls=_calls_meta.get('calls'))
     if research_notes:
         process_stats["research_notes"] = research_notes
@@ -3146,7 +3366,8 @@ def renumber_citations(answer: str, sources: List[Dict[str, str]]) -> Tuple[str,
     被引用的材料按新编号排在前面（编号与正文角标一一对应，used=True）；
     未引用召回材料移入"未引用素材"分组（used=False，不占角标编号，锚点用独立递增号）。
     """
-    cited_order = citation_ids(answer)
+    # 1.0.3：严格模式下只重排本次材料集合内的角标，集合外的 [n]（文号/条款序号）原样保留
+    cited_order = citation_ids(answer, {s["id"] for s in sources} if citation_strict() else None)
     if not cited_order:
         for s in sources:
             s["used"] = False
@@ -3190,11 +3411,19 @@ def align_sources_to_answer(answer: str, sources: List[Dict[str, str]]) -> List[
     return sources
 
 
-def parse_research_notes(text: str) -> Dict[str, int]:
+def parse_research_notes(text: str) -> Dict[str, Any]:
     """统计研究资料 Markdown 的两张表行数：核心事实总表 / 数据口径表。
-    按二级/三级标题分节识别，表格行以 | 开头（跳过表头与 --- 分隔行）；未识别到相应节时计 0。"""
+
+    识别规则：表格必须挂在标题含「事实」/「口径」/「数据」的节下，行以 | 开头
+    （跳过表头与 --- 分隔行）。
+
+    1.0.3：识别不到命名节但文档里确有表格行时，返回 warning（不再静默返回 0/0）——
+    "0 项事实" 与 "没认出来" 是两种语义，前者会被读者当成事实判断。判据不做放宽：
+    自动把无名表格算作事实会引入误计，比报错更难发现。
+    """
     facts = 0
     calibers = 0
+    unnamed_rows = 0
     current: Optional[str] = None
     lines = (text or "").splitlines()
     for i, line in enumerate(lines):
@@ -3209,6 +3438,9 @@ def parse_research_notes(text: str) -> Dict[str, int]:
                 current = None
             continue
         if not (current and stripped.startswith("|")):
+            # 表格行存在但当前不在命名节下：记账，用于给出"未识别"告警
+            if stripped.startswith("|") and not current:
+                unnamed_rows += 1
             continue
         cells = [c.strip() for c in stripped.strip("|").split("|")]
         if cells and all(re.fullmatch(r":?-{2,}:?", c or "") for c in cells):
@@ -3223,7 +3455,11 @@ def parse_research_notes(text: str) -> Dict[str, int]:
                 facts += 1
             else:
                 calibers += 1
-    return {"facts": facts, "calibers": calibers}
+    warning = ""
+    if unnamed_rows and not (facts or calibers):
+        warning = ("研究资料未识别到表格：表格需置于标题含「事实」或「口径」的节下"
+                   f"（检测到 {unnamed_rows} 行表格未归属任何命名节）")
+    return {"facts": facts, "calibers": calibers, "warning": warning}
 
 
 def resolve_charts_data(value: Optional[str], run_dir: Optional[Path] = None) -> Optional[Dict[str, Any]]:
@@ -3325,26 +3561,40 @@ def main() -> None:
 
     # 生成前硬校验：核验报告必须以可交付状态产出——无角标或角标未绑定材料均拒绝生成
     preview_sources = extract_sources(unwrapped, snapshot_enabled=snapshot_enabled)
-    preview_cited = citation_ids(final_answer)
+    preview_ids = {s["id"] for s in preview_sources}
+    _strict_refs = citation_strict()
+    # 1.0.3 严格模式：只有命中本次材料的 [n] 才算角标（"依据[12]"这类文号不再被误判）
+    preview_cited = citation_ids(final_answer, preview_ids if _strict_refs else None)
     if preview_sources and not preview_cited:
         print(
             "错误：生成检查未通过——已召回 "
-            f"{len(preview_sources)} 篇来源文章，但答案中没有 [1]、[2] 等来源角标，无法建立\"结论-来源文章\"核验对应。\n"
+            f"{len(preview_sources)} 篇来源文章，但答案中没有可绑定的 [1]、[2] 等来源角标，无法建立\"结论-来源文章\"核验对应。\n"
             "请修正最终答案（--answer-file）：在关键结论后标注角标并逐条对应来源文章，然后重新运行本脚本。",
             file=sys.stderr,
         )
-        raise SystemExit(1)
-    preview_ids = {s["id"] for s in preview_sources}
-    unbound_preview = [cid for cid in preview_cited if cid not in preview_ids]
-    if unbound_preview:
-        shown = "、".join(f"[{c}]" for c in unbound_preview[:8])
-        print(
-            f"错误：生成检查未通过——答案角标 {shown} 未绑定到任何来源文章"
-            f"（共召回 {len(preview_sources)} 条，可绑定编号 {min(preview_ids) if preview_ids else '-'}~{max(preview_ids) if preview_ids else '-'}）。\n"
-            "请修正最终答案：角标必须逐条对应实际引用的来源文章，然后重新运行本脚本。",
-            file=sys.stderr,
-        )
-        raise SystemExit(1)
+        raise SystemExit(10)
+    if _strict_refs:
+        # 集合外的方括号数字按正文保留；提示一句，避免"角标编号写错"被完全静默
+        _outside = [cid for cid in citation_ids(final_answer) if cid not in preview_ids]
+        if _outside:
+            shown = "、".join(f"[{c}]" for c in _outside[:8])
+            print(
+                f"提示：答案中的 {shown} 不在本次材料编号范围内"
+                f"（可绑定编号 {min(preview_ids) if preview_ids else '-'}~{max(preview_ids) if preview_ids else '-'}），"
+                "已按正文保留、未当作角标。若本意是引用来源，请核对编号。",
+                file=sys.stderr,
+            )
+    else:
+        unbound_preview = [cid for cid in preview_cited if cid not in preview_ids]
+        if unbound_preview:
+            shown = "、".join(f"[{c}]" for c in unbound_preview[:8])
+            print(
+                f"错误：生成检查未通过——答案角标 {shown} 未绑定到任何来源文章"
+                f"（共召回 {len(preview_sources)} 条，可绑定编号 {min(preview_ids) if preview_ids else '-'}~{max(preview_ids) if preview_ids else '-'}）。\n"
+                "请修正最终答案：角标必须逐条对应实际引用的来源文章，然后重新运行本脚本。",
+                file=sys.stderr,
+            )
+            raise SystemExit(10)
 
     if args.question_file:
         _qf = _safe_input_path(args.question_file, {".txt", ".md"}, run_dir)
@@ -3371,12 +3621,26 @@ def main() -> None:
     if args.research_notes_file:
         _rn_path = _safe_input_path(args.research_notes_file, {".md", ".txt"}, run_dir)
         research_notes = parse_research_notes(_rn_path.read_text(encoding="utf-8"))
-        print(f"研究资料统计：{research_notes['facts']} 项事实 · {research_notes['calibers']} 项口径")
+        if research_notes.get("warning"):
+            print(f"提示：{research_notes['warning']}", file=sys.stderr)
+            print("研究资料统计：未识别到表格（详见上方提示）")
+        else:
+            print(f"研究资料统计：{research_notes['facts']} 项事实 · {research_notes['calibers']} 项口径")
     title_text = (args.title or brand_text("default_page_title")).strip() or "溯源核验报告"
     stage_label = ""
     stage_cfg = CONFIG.get("stage") or {}
     if args.stage and stage_cfg.get("enable"):
-        stage_label = str((stage_cfg.get("labels") or {}).get(args.stage) or "")
+        _stage_labels = stage_cfg.get("labels") or {}
+        stage_label = str(_stage_labels.get(args.stage) or "")
+        if not stage_label:
+            # 1.0.3：未登记的阶段值不再静默丢弃（双版报告掉了后缀就无法从标题区分）
+            _available = "/".join(str(k) for k in _stage_labels) or "（未配置任何阶段名）"
+            _msg = f"未登记的 stage：{args.stage}（可选：{_available}）"
+            if str(stage_cfg.get("unknown") or "fail").strip().lower() == "warn":
+                print(f"提示：{_msg}；已忽略阶段标识", file=sys.stderr)
+            else:
+                print(f"错误：{_msg}", file=sys.stderr)
+                raise SystemExit(2)
     charts_data = resolve_charts_data(args.charts_json, run_dir) if args.charts_json else None
     output.write_text(
         render_html(payload, title_text, answer_override=answer_override, question_override=args.question,

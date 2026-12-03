@@ -35,12 +35,17 @@ import unicodedata
 from pathlib import Path
 
 SKILL_ROOT = Path(__file__).resolve().parent.parent
-SELF_CHECK_ITEMS = ["事实有据", "结构完整", "无占位残留", "无AI味", "格式合规"]
-# 兼容键名空格差异（"无 AI 味" vs "无AI味"）
-SELF_CHECK_KEYS = {
-    "无AI味": ("无AI味", "无 AI 味"),
-    "无AI味_alt": ("无AI味", "无 AI 味"),
+# 自检五项与内核 1.0.3 口径对齐（键名 → 显示名），须与 config/trace_report.config.json 的
+# selfcheck.labels 及内核 DEFAULT_CONFIG 保持一致。1.0.2 的旧五项名（结构完整/无占位残留/
+# 无AI味/格式合规）在 1.0.3 的"整体替换"语义下会让内核必需键全部落空。
+SELF_CHECK_LABELS = {
+    "fact_basis": "事实有据",
+    "binding": "角标绑定",
+    "consistency": "答案一致",
+    "freshness": "时效确认",
+    "no_gap": "无未核验断言",
 }
+SELF_CHECK_ITEMS = list(SELF_CHECK_LABELS.values())
 
 # 合并产物中可定位材料的字段（--clean 同构，deep_convert / merge 产物均含）
 SOURCE_TITLE_FIELDS = ("文章标题", "标题", "title")
@@ -567,11 +572,12 @@ def check_self_check(sc_raw) -> list[str]:
     主格式（与渲染内核一致）：每项 {"verdict": "pass|fail|pending", "basis": "…", "evidence": ["…"]}；
     声明 pass 必须给非空 evidence（证据要素由渲染内核把关，此处先拦空证据）。
     兼容旧字符串 "通过：说明" / "未通过：说明"（裸"通过"无证据，按内核口径也会被拦）。
-    兼容两种键名写法：'无AI味' 与 '无 AI 味'。
+    键名按去空格归一后比对（"事实 有据" 等价 "事实有据"），项集见 SELF_CHECK_ITEMS。
     """
     errors = []
     if sc_raw is None:
-        return ["self_check 缺失（渲染层将显示五项'未记录'，必须如实写入五项结果）"]
+        return ["self_check 缺失（内核 1.0.3 起按「AI 验收未执行」exit 15 拦截、不生成报告；"
+                "必须如实写入五项结果）"]
     if isinstance(sc_raw, dict):
         present = {_norm_key(k) for k in sc_raw.keys()}
         missing = [k for k in SELF_CHECK_ITEMS if _norm_key(k) not in present]

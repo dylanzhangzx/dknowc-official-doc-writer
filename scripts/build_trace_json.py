@@ -56,7 +56,17 @@ SEL_URL_FIELDS = ("源网址", "source_url", "sourceUrl", "原文链接", "url")
 # "搜索目的"为空的篇目会退化成地域胶囊（避免大量篇目退化）；全部落空时归"其他检索"。
 SEL_SEARCH_KEY_FIELDS = ("search_key", "搜索条件", "deep_group")
 
-SELF_CHECK_ITEMS = ["事实有据", "结构完整", "无占位残留", "无AI味", "格式合规"]
+# 自检五项与内核 1.0.3 口径对齐：键名 → 显示名（与 config/trace_report.config.json 的
+# selfcheck.labels 一致）。1.0.2 时代这里写的是旧的五项中文名，1.0.3 起 selfcheck.labels
+# 由"深合并"改为"整体替换"，旧名会导致内核的四项必需键全部落空（exit 15）。
+SELF_CHECK_LABELS = {
+    "fact_basis": "事实有据",
+    "binding": "角标绑定",
+    "consistency": "答案一致",
+    "freshness": "时效确认",
+    "no_gap": "无未核验断言",
+}
+SELF_CHECK_ITEMS = list(SELF_CHECK_LABELS.values())
 
 
 def first_value(d: dict, keys: tuple) -> str:
@@ -462,6 +472,7 @@ def main() -> int:
     # 硬约束：verdict=pass 时 evidence 必须含可回查要素（材料角标 [n]／条款号／文号／日期／
     # 文件名／GB 标准号任一），裸写「通过」或证据无要素会被渲染器按 evidence_missing 拦截；
     # fail 否决、pending 只表示待人工复核。骨架用空字符串占位（如实显示"未记录"）。
+    # 键用显示名（内核 normalize_self_check 两种写法都认），项集见 SELF_CHECK_LABELS。
     self_check = {k: "" for k in SELF_CHECK_ITEMS}
 
     trace = {
