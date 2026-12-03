@@ -82,7 +82,13 @@ def first_value(item: dict, *keys: str) -> str:
 
 
 def extract_articles(data) -> list:
-    """从深度搜索返回中取出文章列表（searches[].result + common_articles，去重摊平）。"""
+    """从深度搜索返回中取出文章列表。
+
+    兼容两种结构：
+    - v3：searches[].result + common_articles 去重摊平（每篇带 deep_group 分组）；
+    - V2：data.检索文章 已是去重后的最终集，直接使用（不与 searches/common_articles 相加，
+      否则会重复计数——官方文档明确要求统计只读检索文章）。
+    """
     body = data.get("data") if isinstance(data, dict) and isinstance(data.get("data"), dict) else {}
     seen = set()
     out: list = []
@@ -100,6 +106,23 @@ def extract_articles(data) -> list:
         if group:
             item["deep_group"] = group
         out.append(item)
+
+    final = body.get("检索文章")
+    if isinstance(final, list) and final:
+        # V2：检索文章即最终集，官方无子查询分组字段，故不写 deep_group
+        # （deep_group 语义是"服务端子查询"，被 build_trace_json 当 search_key 兜底用；
+        #  在这里塞文章类型会让溯源的"搜索条件"列显示成 policy/QA，属语义错配）。
+        # 材料类型由 deep_group_type 单独携带，供下游需要时区分。
+        for article in final:
+            if not isinstance(article, dict):
+                continue
+            before = len(out)
+            add(article)
+            if len(out) > before:
+                kind = clean_text(first_value(article, "文章类型"))
+                if kind:
+                    out[-1]["deep_group_type"] = kind
+        return out
 
     for search in body.get("searches") or []:
         if not isinstance(search, dict):
@@ -168,6 +191,9 @@ def convert(data, area: str, purpose: str) -> dict:
             article["快照链接"] = snapshot
         if raw.get("deep_group"):
             article["deep_group"] = raw["deep_group"]
+        # V2 特有：材料类型（policy/govSite/affair/QA）。仅作附加信息，不参与分组键语义。
+        if raw.get("deep_group_type"):
+            article["deep_group_type"] = raw["deep_group_type"]
         articles.append(article)
 
     knowledge_base = first_value(data, "knowledgeBase", "knowledge_base_url") if isinstance(data, dict) else ""
