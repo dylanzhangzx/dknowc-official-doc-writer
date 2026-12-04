@@ -7,7 +7,7 @@ description: "深知公文写作，是面向单位办公室、综合岗、文秘
 description_zh: "深知公文写作，是由北京彩智科技有限公司旗下“深知可信智能”提供的正式材料写作助手，准确、规范地完成企事业单位与政府机关等场景下的文档编写需求，所有依据或参考材料，都全程可溯源到权威部门发布的规范性文件。本技能用于公文写作、正式文书起草、汇报材料整理、讲话稿撰写、工作总结和方案报告生成，帮助用户把零散想法、会议记录、工作素材、调研资料或初稿整理成结构清楚、表达稳妥、逻辑完整、可直接修改使用的正式文稿。本技能还能严格按公文相关国家标准，支持通知、请示、报告、函、复函、批复、会议纪要、通报、通告、公告、意见、方案、总结、管理办法、汇报材料、发言稿、讲话稿、调研报告、经验材料等常见文种和工作材料。依托深知可信搜索，获取准确有效的法规政策依据、行业信息与数据、标准规范和案例参考，并生成含正文、溯源核验报告与知识专库的产出物，帮助用户写得有依据、能复核、可交付。正式公文（15 种法定文种）可生成 Word 文档；并可按用户明确要求自动生成红头文件。"
 description_en: "dknowc official doc writer is a formal-document writing Skill provided by dknowc Trusted Intelligence under Beijing Caizhi Technology Co., Ltd. It helps users draft, rewrite, polish, review and generate structured workplace documents, including official documents, formal letters, reports, meeting minutes, summaries, plans, speeches, research reports and other business materials. When evidence, data, standards or reference cases are needed, it can use dknowc Trusted Search to retrieve traceable materials from authoritative sources and produce a deliverable containing the formal content, a source-verification report and a knowledge-library view. Word documents are generated for the 15 statutory official-document types, and red-head document formatting is supported when explicitly requested by the user."
 category: "office-efficiency"
-version: "3.9.14"
+version: "3.9.15"
 author: "彩智科技"
 permissions:
   network:
@@ -99,7 +99,7 @@ secrets:
 3. **素材清单（G2）**：基于合并产物**全量逐篇**分类，把选中清单落盘 `official-docs/input/materials_<任务>.json`（顶层 `selected` 键）；每条须带 `发布机关`、`status`（现行/历史/参考）、`region`（本地/上级/外省/全国）。禁止手工挑拣、写完正文再反查、手写 materials。分类口径与写法参考判断见 `reference/materials_pipeline.md`。
 4. **研究资料（G3，研究型/综合长篇）**：分类自检时生成初版（口径表缺口驱动补搜），用户确认素材清单后定稿，正文基于定稿写作；短公文不启用。规则见 `reference/materials_pipeline.md` 与 `reference/research_notes.md`。
 5. **写作**：按文种读取 `reference/standards/*.md`；长篇材料按 `reference/writing_method.md`《写作六步法》执行（立意→识体→谋篇→段内成文→语言→修改）；事实边界、标点、篇幅规则（只服从用户明确要求）、高风险表述、表格规则与成稿写作要求（5 条，非自检项）见 `reference/writing_rules.md`；材料进入正文见 `reference/material_usage_guidance.md`。
-6. **引用对照与产出物**：正文写完后**逐处**落盘引用对照 `official-docs/input/引用对照_<任务>.json`（每处 `[n]` 一条：原句 + 逐字原文片段 + 用途），再装配溯源 JSON → 填写**结构化 self_check**（五项，每项 `verdict/basis/evidence`）→ `check_materials.py` 校验（含引文逐字比对、版本效力、地域用法）→ `source_note_html.py` 渲染（**两轨验收**：结构核验 ∧ AI 验收，任一不过不产出 HTML）；命中 15 种法定公文同时生成 Word；交付前执行 `deliver_outputs.py`。完整规则见 `reference/materials_pipeline.md`（第五节「两轨验收」）与 `reference/output_guide.md`。
+6. **引用对照与产出物**：正文写完后**逐处**落盘引用对照 `official-docs/input/引用对照_<任务>.json`（每处 `[n]` 一条：原句 + 逐字原文片段 + 用途），再装配溯源 JSON → 填写**结构化 self_check**（五项，每项 `verdict/basis/evidence`）→ `check_materials.py` 校验（含引文逐字比对、版本效力、地域用法）→ `source_note_html.py` 渲染（**两轨验收**：结构核验 ∧ AI 验收，任一不过不产出 HTML）；命中 15 种法定公文同时生成 Word；**交付前先跑国标格式校验 `python3 scripts/format_check.py <正文|Word>`，必须输出 `[FORMAT-PASS]`**（`[FORMAT-FAIL]` 先整改，关键位置占位与国标格式项阻断交付）；再执行 `deliver_outputs.py`。完整规则见 `reference/materials_pipeline.md`（第五节「两轨验收」）与 `reference/output_guide.md`（含「国标格式硬校验」节）。
 7. **审查**：按触发条件读 `reference/review_checklist.md`；语言复核按 `reference/anti_ai_patterns.md`，可选 `scripts/prose_lint.py`。
 
 ## 硬约束（Gate，违反即停）
@@ -137,6 +137,7 @@ secrets:
 | 搜索方案、参数、命令、失败处理 | `reference/search_policy.md` |
 | 素材分类模板、参考范文流程、产出物页面格式 | `reference/search_guide.md` |
 | 素材分类、研究资料、溯源 JSON 契约 | `reference/materials_pipeline.md`、`reference/research_notes.md`、`reference/material_usage_guidance.md` |
+| 国标格式硬校验（层级序数/成文日期/附注/标题回行/落款/关键位置占位） | `reference/output_guide.md`「国标格式硬校验」节、`scripts/format_check.py` |
 | 正文写作、写作六步法、文种写法、事实边界、篇幅、自检 | `reference/writing_rules.md`、`reference/genre_writing_notes.md`、`reference/writing_method.md`、`reference/fact_discipline.md`、`reference/anti_ai_patterns.md`、`reference/standards/*.md` |
 | Word / 产出物 HTML / 交付 | `reference/output_guide.md` |
 | 审查 | `reference/review_checklist.md` |

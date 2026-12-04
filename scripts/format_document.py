@@ -1774,6 +1774,10 @@ def create_document(content_text, output_path=None):
         # 落款单位：右对齐并右空两字（单位最后一字内缩两字）
         if is_signing_entity(stripped, lines, i):
             last_signing_entity = stripped
+            # GB/T 9704-2012 7.3.5.2：无章件在正文（或附件说明）下空一行编排署名。
+            # 输入已自带空行时不再重复；附件目录后固定空三行的场景已有空行，跳过。
+            if doc.paragraphs and doc.paragraphs[-1].text.strip():
+                add_blank_paragraphs(doc, 1, body_line_spacing, body_font, body_size)
             para = doc.add_paragraph()
             para.alignment = WD_ALIGN_PARAGRAPH.RIGHT
             add_formatted_text(para, stripped, body_font, body_size)
@@ -1784,19 +1788,18 @@ def create_document(content_text, output_path=None):
             i += 1
             continue
 
-        # 联系行（成文日期之后的「（联系人：…，联系电话：…）」）：机关通行附注排法——
-        # 前空一行、左对齐、左空二字、保持圆括号。正文中间出现的独立联系段
-        # 仍按普通正文渲染并提示（规范联系人电话写入正文事项段或置于文末）。
+        # 联系行（成文日期之后的「（联系人：…，联系电话：…）」）：附注排版——
+        # GB/T 9704-2012 7.3.6：附注居左空二字加圆括号，编排在成文日期「下一行」（中间不空行）。
+        # 正文中间出现的独立联系段仍按普通正文渲染并提示。
         if is_contact_info(stripped):
             if last_sign_date:
-                add_blank_paragraphs(doc, 1, body_line_spacing, body_font, body_size)
                 para = doc.add_paragraph()
                 add_formatted_text(para, stripped, body_font, body_size)
                 set_paragraph_format(para, indent_chars=2, line_spacing=body_line_spacing)
                 i += 1
                 continue
             print(f"格式提示：检测到正文中间的独立联系人段（{stripped[:24]}…）——联系人电话应写入正文相关事项段，"
-                  f"或置于成文日期之后（空一行、圆括号）；已按正文段落渲染。", file=sys.stderr)
+                  f"或置于成文日期下一行（左空二字、圆括号）；已按正文段落渲染。", file=sys.stderr)
 
         # 落款日期：右对齐并右空二字，与署名右端对齐（署名末字同样右空二字）。
         # 不按署名长度动态缩进——按署名字数推"首字对齐"会把短署名（如五字机关名）
