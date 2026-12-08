@@ -44,6 +44,7 @@
     "require_evidence": true,
     "require_complete": true
   },
+  "official_host_allow": [],
   "stage": {
     "enable": false
   },

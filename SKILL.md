@@ -7,7 +7,7 @@ description: "深知公文写作，是面向单位办公室、综合岗、文秘
 description_zh: "深知公文写作，是由北京彩智科技有限公司旗下“深知可信智能”提供的正式材料写作助手，准确、规范地完成企事业单位与政府机关等场景下的文档编写需求，所有依据或参考材料，都全程可溯源到权威部门发布的规范性文件。本技能用于公文写作、正式文书起草、汇报材料整理、讲话稿撰写、工作总结和方案报告生成，帮助用户把零散想法、会议记录、工作素材、调研资料或初稿整理成结构清楚、表达稳妥、逻辑完整、可直接修改使用的正式文稿。本技能还能严格按公文相关国家标准，支持通知、请示、报告、函、复函、批复、会议纪要、通报、通告、公告、意见、方案、总结、管理办法、汇报材料、发言稿、讲话稿、调研报告、经验材料等常见文种和工作材料。依托深知可信搜索，获取准确有效的法规政策依据、行业信息与数据、标准规范和案例参考，并生成含正文、溯源核验报告与知识专库的产出物，帮助用户写得有依据、能复核、可交付。正式公文（15 种法定文种）可生成 Word 文档；并可按用户明确要求自动生成红头文件。"
 description_en: "dknowc official doc writer is a formal-document writing Skill provided by dknowc Trusted Intelligence under Beijing Caizhi Technology Co., Ltd. It helps users draft, rewrite, polish, review and generate structured workplace documents, including official documents, formal letters, reports, meeting minutes, summaries, plans, speeches, research reports and other business materials. When evidence, data, standards or reference cases are needed, it can use dknowc Trusted Search to retrieve traceable materials from authoritative sources and produce a deliverable containing the formal content, a source-verification report and a knowledge-library view. Word documents are generated for the 15 statutory official-document types, and red-head document formatting is supported when explicitly requested by the user."
 category: "office-efficiency"
-version: "3.9.15"
+version: "3.9.16"
 author: "彩智科技"
 permissions:
   network:
@@ -151,11 +151,11 @@ secrets:
 
 ### 内核脚本 vs 产品侧脚本（边界，升级时照此判断）
 
-溯源渲染内核由公司上游「溯源核验报告生成器」单源维护（当前继承 **1.0.3**）。五个内核脚本**不得在本 Skill 内改写**，升级时整文件替换并 `cmp` 校验逐字节一致；产品侧脚本可自由改动。
+溯源渲染内核由公司上游「溯源核验报告生成器」单源维护（当前继承 **1.0.5**）。五个内核脚本**不得在本 Skill 内改写**，升级时整文件替换并 `cmp` 校验逐字节一致；产品侧脚本可自由改动。
 
 | 文件 | 是否逐字节内核 | 本 Skill 可否改 | 说明 |
 |---|---|---|---|
-| `scripts/render_trace_html.py` | 是 | **否** | 渲染与两轨验收判定；1.0.3 起 `selfcheck.labels` 整体替换、`require_complete` 硬闸（exit 15） |
+| `scripts/render_trace_html.py` | 是 | **否** | 渲染与两轨验收判定；1.0.3 起 `selfcheck.labels` 整体替换、`require_complete` 硬闸（exit 15）；1.0.4 起 `require_complete` 真生效、`required_labels` 支持按阶段映射、新增 `--contract` 契约出口；1.0.5 起内核默认 `official_host_allow` 清空、报告页眉不再展示判定策略 |
 | `scripts/build_report_input.py` | 是 | **否** | 统一入口（接口/合并产物 → 通用 JSON） |
 | `scripts/trust_digest.py` | 是 | **否** | `--verify-file` 指纹校验 |
 | `scripts/chart_embed.py` | 是 | **否** | 图表内联 |
