@@ -57,7 +57,16 @@ def normalize_time_filter(time: Optional[str]) -> Optional[str]:
     value = time.strip()
     if not value:
         return None
-    if re.search(r'\d{4}\s*[-~—–至到]\s*\d{4}', value):
+    # 2026-12-10 口径统一：范围写法统一识别——同时覆盖「2023-2025」与「2023年-2025年 / 2023年至2025年」
+    # （此前正则不含「年」，`2023年-2025年` 会漏网直传接口，仍有 500 风险）。
+    if re.search(r'\d{4}\s*年?\s*[-~—–至到]\s*\d{4}', value):
+        # 2026-12-10 口径统一：范围写法接口敏感（历史实测 ret=500），保持「忽略该过滤」的既有行为不变，
+        # 但必须显式提示，避免用户以为已经按年份过滤。
+        print(
+            f"提示：--time 只支持单个时间点（如 2025年 / 2025年08月 / 2025年08月15日）；"
+            f"已忽略范围写法「{value}」，本次按不限时间检索。需要覆盖多年请拆成多次单年检索。",
+            file=sys.stderr,
+        )
         return None
     return value
 
@@ -652,7 +661,13 @@ def main():
     )
     parser.add_argument("query", help="搜索关键词（支持完整句子）")
     parser.add_argument("--area", help="用户所属地域（默认: 中国），如: 广东省、北京市")
-    parser.add_argument("--time", help="生效日期范围，如: 2026年、2025年08月、2025年08月15日")
+    parser.add_argument(
+        "--time",
+        help="生效日期，只接受单个时间点：YYYY年（如 2026年）、YYYY年MM月（如 2025年08月）、"
+             "YYYY年MM月DD日（如 2025年08月15日）。不支持横杠/波浪线等范围写法"
+             "（如 2023-2025、2023年-2025年）——接口对范围敏感可能返回 500，脚本会忽略该过滤"
+             "（实际按不限时间检索）并提示；需要覆盖多年请拆成多次单年检索或省略 --time。",
+    )
     parser.add_argument("--purpose", help="搜索方案中的搜索目的，用于知识专库链接外显文字（内部字段，不向用户展示）")
     parser.add_argument("--api-key", help=f"API 密钥（可选，默认从环境变量 {API_KEY_ENV} 读取）")
     parser.add_argument("--json", action="store_true", help="以 JSON 格式输出")

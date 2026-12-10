@@ -66,6 +66,13 @@ def check_environment():
     python_docx_available = _module_available("docx")
     requests_available = _module_available("requests")
     config_status = check_api_key_config()
+    # 契约 v2 §1.6 G-2：注册就绪键（定名 registration_ready）＝ node 可用 ∧ 包内注册脚本存在。
+    # 公文线的注册链路是 node 脚本 `scripts/register.mjs`（文字题/发码/建号），缺 node 时注册步骤
+    # 必然失败；把它提前暴露成提示，让 Agent 先问「装不装 node」而不是等到注册失败才发现。
+    # 只作环境提示：不进 blocking_issues、不影响 ready——注册不可用 ≠ 写作不可用。
+    node_available = shutil.which("node") is not None
+    register_script_present = (SKILL_ROOT / "scripts" / "register.mjs").is_file()
+    registration_ready = bool(node_available and register_script_present)
     kb_count = _count_kb_materials()
     pref_count = _count_writing_preferences()
     blocking_issues = []
@@ -81,15 +88,26 @@ def check_environment():
     ]
     # API Key 只在任务需要深知搜索时才是前置条件，不作为基础写作的阻断项。
     # 不涉及搜索的简单通知、改写润色、只生成 Word 等任务可直接使用。
+    # 契约 v2 §1.2 / §1.5：检索链路的阻断项单独一组（search_blocking_issues），
+    # 不再混入 blocking_issues——否则「缺 Key」会把 ready 打成 false，
+    # 让不涉及搜索的写作任务被误判为不可用（公文线核心不变式：无 Key 时 ready 仍为 true）。
     search_blocking_issues = []
     if not config_status["api_key_configured"]:
         search_blocking_issues.append("api_key_missing")
+    # requests 同时是「基础写作」与「检索」的前置：缺它两项都不可用，
+    # 因此两边各记一次，保证 search_ready == (search_blocking_issues==[] and api_key_configured) 恒成立。
+    if not requests_available:
+        search_blocking_issues.append("requests_missing")
     return {
         "python": platform.python_version(),
         "python_executable": sys.executable,
         "python3_available": python3_available,
         "python_docx": python_docx_available,
         "requests": requests_available,
+        # G-2 注册链路（提示项，见上）
+        "node_available": node_available,
+        "register_script_present": register_script_present,
+        "registration_ready": registration_ready,
         "api_key_configured": config_status["api_key_configured"],
         "api_key_env": API_KEY_ENV,
         "api_key_source": config_status["api_key_source"],
@@ -99,7 +117,8 @@ def check_environment():
         "channel_note": (
             "检索与大纲统一走本 Skill 脚本通道（deep_query.py / dkag_search.py / outline_reference.py），需要 API Key。"
         ),
-        "search_ready": config_status["api_key_configured"] and requests_available,
+        # 契约 v2 §1.5：search_ready = api_key_configured ∧ 无检索阻断项（唯一口径，别再各写一套）
+        "search_ready": bool(config_status["api_key_configured"]) and not search_blocking_issues,
         "search_blocking_issues": search_blocking_issues,
         "search_note": None if config_status["api_key_configured"] else f"环境变量 {API_KEY_ENV} 中未配置有效 API Key；仅当任务需要深知搜索（查政策依据、数据支撑、案例参考）时才需要配置，不涉及搜索的写作任务可直接使用。",
         # guide_message：需要搜索但 Key 未配置时给用户的引导话术（S1 三段式：价值 / 开通方式 / 退路+样例钩子）。
@@ -168,6 +187,24 @@ def _module_available(module_name):
         return False
 
 
+# 契约 v2 §1.2：api_key_source 只允许 "environment" / "key_file" / null。
+# api_key.resolve_api_key() 的内部来源口径更细（keyfile / keyfile-fallback / zshrc），
+# 在输出层统一收敛为 key_file——向外暴露的取值集合必须与契约一致，否则消费方无法按值分支。
+API_KEY_SOURCE_CONTRACT = {
+    "environment": "environment",
+    "keyfile": "key_file",
+    "keyfile-fallback": "key_file",
+    "zshrc": "key_file",
+}
+
+
+def _contract_api_key_source(source):
+    """把内部来源口径收敛为契约取值；空/未知一律 null（未配置）。"""
+    if not source:
+        return None
+    return API_KEY_SOURCE_CONTRACT.get(str(source).strip().lower())
+
+
 def check_api_key_config():
     # 环境变量优先，缺失时从专用配置文件兜底解析（宿主进程早于 key 写入启动时不误报缺失）
     try:
@@ -184,7 +221,7 @@ def check_api_key_config():
         }
     return {
         "api_key_configured": True,
-        "api_key_source": source,
+        "api_key_source": _contract_api_key_source(source),
         "api_key_hint": None,
     }
 
@@ -436,12 +473,14 @@ def main():
     # checked=false（网络不可达/停用/渠道除外/reason=declined）时
     # 不向用户提及版本话题，直接继续原任务。
     result["update"] = check_update()
-    # 跨平台闸门标记：Windows 的 python3 空壳不会执行本脚本，零输出≠就绪。
-    # 判据 = 退出码 0 且输出含 [GATE-PASS]（见 SKILL.md「命令约定（跨平台）」）。
-    result["gate_pass"] = bool(result.get("ready"))
+    # 契约 v2 §2.2（D-1a「成功即打」）：gate_pass 语义＝「脚本已成功执行」，恒 true；
+    # 是否就绪只看 JSON 的 ready / search_ready。旧实现把标记绑定 ready（未就绪不打标），
+    # 导致「脚本没执行」（Windows 商店空壳零输出）与「执行了但不就绪」在判据上无法区分。
+    result["gate_pass"] = True
     print(json.dumps(result, ensure_ascii=False, indent=2))
-    if result["gate_pass"]:
-        print("[GATE-PASS] initialize: 环境就绪")
+    # 标记流：stdout（本线既定）；文案固定「执行完成」——不得写「环境就绪」，否则与
+    # 「成功即打」语义矛盾（标记只证明执行成功，不是就绪凭证）。见 SKILL.md「命令约定（跨平台）」。
+    print("[GATE-PASS] initialize: 执行完成")
 
 
 if __name__ == "__main__":

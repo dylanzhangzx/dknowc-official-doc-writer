@@ -1905,7 +1905,15 @@ def main():
     else:
         parser.print_help()
         sys.exit(1)
-    
+
+    # 空正文不得静默生成空公文：旧实现把空文件和全空白文件都排成约 37 KB、
+    # 正文 0 字符的"正式公文"，还打印「✓ 普通公文已生成」、退出码 0——用户与
+    # 模型都无从察觉交付物是空的（2026-12 用户反馈：空正文静默生成空公文）。此处直接报错退出，且不产出文件。
+    if not content or not content.strip():
+        raise SystemExit(
+            '错误：输入正文为空（文件为空或只有空白字符），未生成公文。\n'
+            '      请先把正文写入 official-docs/input/ 下的 .txt/.md 文件，再把文件路径传给脚本。')
+
     try:
         output_path = create_document(
             content,

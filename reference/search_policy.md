@@ -242,7 +242,7 @@ query 从**任务对象**出发构造——不从素材类目出发，也不从�
 
 四、附加参数
 
-- 时间过滤：`--time` 仅用于明确的单个时间点或年份，如 `2025年`、`2025年08月`、`2025年08月15日`。不要使用 `2023-2025`、`2023年-2025年` 这类范围；需要覆盖多年时，优先不加 `--time`，或拆成多次单年检索。
+- 时间过滤（统一口径，2026-12-10）：`--time` **只接受单个时间点**——`YYYY年`（如 `2025年`）、`YYYY年MM月`（如 `2025年08月`）、`YYYY年MM月DD日`（如 `2025年08月15日`）。**不支持横杠/波浪线等范围写法**（如 `2023-2025`、`2023年-2025年`）：接口对范围敏感，可能返回 **500 / Internal Server Error**；脚本会忽略该过滤（实际按不限时间检索）并在 stderr 提示。需要覆盖多年时，**不加 `--time`**，或**拆成多次单年检索**。
 - 规范性文件清单：默认随结果返回（`--no-policy` 关闭，一般不关闭）
 - 搜索素材类型：使用 `--search-type` 指定，支持 `policy`、`affair`、`govSite`、`qa`、`private`。写作场景默认只使用 `policy`、`govSite`、必要时使用 `affair`。**每次调用只传一个类型，禁止混传**（混传会共用结果名额、挤占政策文件，降低文号覆盖）；同一查询需要两类来源时，分别调用 `policy` 与 `govSite` 两次（可并行），结果合并。
 - 动态搜索渠道：当使用 `--search-type govSite` 时，可加 `--search-channel govSearch`，优先召回政府官网、政务站点和官方渠道材料。`--search-channel webSearch` 为联网检索（全网），属阶段三降级链，边界见上文"外部联网材料使用边界"，无需搭配 `--search-type govSite`。
@@ -257,7 +257,7 @@ query 从**任务对象**出发构造——不从素材类目出发，也不从�
 单次搜索：
 
 ```bash
-python3 scripts/dkag_search.py "搜索词" --area 地域 --time 时间 --clean --output result_地域.json
+python3 scripts/dkag_search.py "搜索词" --area 地域 --time 2025年 --clean --output result_地域.json
 ```
 
 如无明确单个时间点，省略 `--time`：
