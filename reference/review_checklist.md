@@ -56,7 +56,7 @@ SKILL.md 写作规则规定每次生成 Word 前默认执行 5 条成稿写作�
 - 搜索异常、空结果或关键素材缺失时，是否已暂停并征得用户确认下一步。
 - 是否全程使用深知搜索脚本完成素材检索，而不是 Web Search、Web Fetch、浏览器搜索或公开网页抓取。
 - 是否避免未经用户同意自动改用 Web Search、Web Fetch 或公开官网检索。
-- 用户确认搜索方案时，是否未展示 `--area`、`--search-type`、`--no-policy`、`--search-channel`、`--clean`、`--output` 等内部脚本参数，且未设置“参数”列。
+- 用户确认搜索方案时，是否未展示 `--service-area`（`--service-area` 为兼容别名）、`--search-type`、`--no-policy`、`--search-channel`、`--clean`、`--output` 等内部脚本参数，且未设置“参数”列。
 - 是否按 `reference/material_usage_guidance.md` 将政策、数据、案例和表述参考分别转化为正文用途，未把搜索摘要简单拼贴成正文。
 - 补搜是否记录命中篇数、新增篇数、补充段落数；新增为 0 时是否说明补的是已有文章条款，而不是覆盖面。
 - 是否避免用户口径被搜索材料覆盖，尤其是单位、地域、时间、对象和工作要求。

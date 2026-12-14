@@ -11,6 +11,13 @@ from typing import Optional
 
 import requests
 
+# #223：一次逻辑工具调用一个 toolCallId（脚本级单例，重试复用同一个 ID）
+try:
+    from attribution import new_tool_call_id as _new_tool_call_id
+    _TOOL_CALL_ID = _new_tool_call_id()
+except Exception:
+    _TOOL_CALL_ID = ""
+
 
 SKILL_ROOT = Path(__file__).resolve().parent.parent
 API_KEY_ENV = "DKNOWC_API_KEY"
@@ -87,10 +94,8 @@ def call_outline_api(query: str, api_key: str, timeout: int) -> tuple[int, dict 
     # 来源声明（X-Dknowc-Attribution，仅统计用、不参与鉴权）：
     # 读包根 attribution.json + SKILL.md 的 version；读取失败不加头、不阻断请求。
     try:
-        from attribution import build_attribution_header, ATTRIBUTION_HEADER
-        _attr = build_attribution_header()
-        if _attr:
-            _headers[ATTRIBUTION_HEADER] = _attr
+        from attribution import build_maas_headers
+        _headers.update(build_maas_headers(tool_call_id=_TOOL_CALL_ID))
     except Exception:
         pass
     response = requests.post(

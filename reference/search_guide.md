@@ -108,7 +108,7 @@
 
 禁止在用户可见方案中出现以下内容：
 
-- `--area`、`--search-type`、`--no-policy`、`--search-channel`、`--clean`、`--output` 等脚本参数
+- `--service-area`（`--service-area` 为兼容别名）、`--search-type`、`--no-policy`、`--search-channel`、`--clean`、`--output` 等脚本参数
 - “参数”列或“参数：...”字段
 - `python3 scripts/dkag_search.py ...` 形式的命令
 - 输出文件名、JSON 文件名或内部保存路径
@@ -224,12 +224,12 @@ python3 scripts/extract_reference.py official-docs/search-results/ref_full_<任�
 
 **阶段一·首轮深度搜索（3 路按素材类型）**
 
-1. 每路调用 `python3 scripts/deep_query.py "<query>" --area <地域> --json-only --output deep_<任务>_<路名>.json`（需 API Key）。参数：`query`（按 Query 生成原则，**对象+关注方向，不限定到具体文件名/文号**）、`--area`（默认单地域；多地比较场景可逗号分隔传多地域，服务端自动拆子查询）。完整返回 JSON 由脚本**直接落盘**到 `official-docs/search-results/deep_<任务>_<路名>.json`，脚本随后自动 `json.load` 校验；解析出 0 篇或 JSON 非法会直接报错退出。 **落盘文件名必须带任务标识**：同一技能目录可能被多个会话同时使用（宿主并行开窗），只用固定路名（deep_policy.json 等）会被其他会话覆盖，导致转换后篇数与内容错位、素材清单与合并产物对不上；发现文件篇数与预期不符时按覆盖处理、重跑该路。
+1. 每路调用 `python3 scripts/deep_query.py "<query>" --service-area <地域> --json-only --output deep_<任务>_<路名>.json`（需 API Key）。参数：`query`（按 Query 生成原则，**对象+关注方向，不限定到具体文件名/文号**）、`--service-area`（默认单地域；多地比较场景可逗号分隔传多地域，服务端自动拆子查询）。完整返回 JSON 由脚本**直接落盘**到 `official-docs/search-results/deep_<任务>_<路名>.json`，脚本随后自动 `json.load` 校验；解析出 0 篇或 JSON 非法会直接报错退出。 **落盘文件名必须带任务标识**：同一技能目录可能被多个会话同时使用（宿主并行开窗），只用固定路名（deep_policy.json 等）会被其他会话覆盖，导致转换后篇数与内容错位、素材清单与合并产物对不上；发现文件篇数与预期不符时按覆盖处理、重跑该路。
 2. **每路返回后，立即单独落盘并校验**：完整返回 JSON 原样保存在 `official-docs/search-results/deep_<任务>_<路名>.json`，随后立即用 Python `json.load` 校验合法性。**未落盘校验通过前，不得发起下一路**；**不得"先把结果攒在对话里、等整批完成后统一落盘"**——宿主对工具结果有清理机制，延迟落盘的结果会"过期"无法读取，路数越多、越依赖"先攒后写"，越容易整批拿不到结果。
 3. 运行转换：
 
 ```bash
-python3 scripts/deep_convert.py official-docs/search-results/deep_<任务>_<路名>.json --area 地域 --purpose "该路搜索目的"
+python3 scripts/deep_convert.py official-docs/search-results/deep_<任务>_<路名>.json --service-area 地域 --purpose "该路搜索目的"
 ```
 
 4. 转换产物（`result_deep_<任务>_<路名>.json`）与脚本通道 `--clean` 输出**同构**（顶层 `articles`/`total_articles`/`total_paragraphs`/`search_meta`，段落带自增 `id`）；**含快照/段落标题/发布日期可信度与文章级文号**（writtenText，`deep_convert.py` 映射为「发文字号」，部分政策类文章携带）。脚本解析出 0 篇材料会直接报错退出（不会写入空结果）。
@@ -237,7 +237,7 @@ python3 scripts/deep_convert.py official-docs/search-results/deep_<任务>_<路�
 **阶段二·可信搜索补搜（缺口驱动）**
 
 5. 深度搜索返回**含快照/段落标题/发布日期可信度**（`deep_convert.py` 已保留），文章级文号 **writtenText** 已返回并映射为「发文字号」——**补搜一律按缺口驱动**：关键政策文件/政策原文/数据口径仍缺才补，不再为拿文号而必补；数据/案例按研究资料口径表缺口决定。
-6. 补搜调用 `python3 scripts/dkag_search.py "<query>" --area <地域> --time <时间> --purpose "<搜索目的>" --clean --output result_<路名>.json`（参数见 `reference/search_policy.md` 执行命令节；默认 `segmentCount=4`、`simplified=false`）。返回**立即完整落盘**到 `official-docs/search-results/` 并 `json.load` 校验。
+6. 补搜调用 `python3 scripts/dkag_search.py "<query>" --service-area <地域> --time <时间> --purpose "<搜索目的>" --clean --output result_<路名>.json`（参数见 `reference/search_policy.md` 执行命令节；默认 `segmentCount=4`、`simplified=false`）。返回**立即完整落盘**到 `official-docs/search-results/` 并 `json.load` 校验。
 7. **合并**：库内深度产物与补搜产物用 `merge_search_results.py` 合并后进入素材分类；触发降级时，联网模式与宿主 WebSearch 的外部材料经 `websearch_convert.py` 转换后并入同一合并产物（带「非官方来源」标记）；库内产物与降级补入材料都纳入溯源核验报告材料面板（同一文件深搜与补搜都召回时字段取并集，文号以非空字段为准）。
 
 **阶段三·公开网络检索（联网降级，缺口仍存时）**
@@ -275,7 +275,7 @@ python3 scripts/deep_convert.py official-docs/search-results/deep_<任务>_<路�
 内部执行（不向用户展示）：
 
 ```bash
-python3 scripts/dkag_search.py "检索词" --area 地域 --search-channel webSearch --clean --output result_webref.json
+python3 scripts/dkag_search.py "检索词" --service-area 地域 --search-channel webSearch --clean --output result_webref.json
 ```
 
 使用纪律（详见 `reference/search_policy.md` 自由搜索边界）：

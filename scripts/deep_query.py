@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
 """深知可信搜索深度搜索调用脚本。
 
-调用 deep-query/v3 非流式接口：一次 POST 返回完整 JSON，无 SSE 流式合并步骤。
+调用深度搜索 **V2（反思类）** 非流式接口：一次 POST 返回完整 JSON，无 SSE 流式合并步骤。
 适合复杂政策研究、方案设计和多轮查证。
-请求体字段为 query；areas 支持一次传多个地域（逗号分隔），
-服务端按地域自动拆分子查询。返回 data.searches（按子查询分组的材料）、
-data.common_articles（多查询公共文章）与 traceId（链路追踪）。
+请求体字段为 query；areas 支持一次传多个地域（逗号分隔），服务端按地域自动拆分子查询。
+返回 `data.检索文章`（已去重的最终集）与 traceId（链路追踪）。
+**本接口是唯一深搜通道**：更老的 `deep-query/v3` 已不再作为可选/回退通道（材料质量更差，2026-12-14 决定移除）。
 """
 
 import argparse
@@ -19,19 +19,26 @@ import urllib.request
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
+# #223：一次逻辑工具调用一个 toolCallId（脚本级单例，重试复用同一个 ID）
+try:
+    from attribution import new_tool_call_id as _new_tool_call_id
+    _TOOL_CALL_ID = _new_tool_call_id()
+except Exception:
+    _TOOL_CALL_ID = ""
 
-DEFAULT_ENDPOINT = "https://open.dknowc.cn/api/services/deep-query/v3"
-# 深度搜索 V2（反思类接口）：
+
+# 深度搜索 V2（反思类接口，本线唯一深搜通道）：
 # 走"规划→检索→反思→按需补检/查证→合并"，返回 data.检索文章 为已去重的最终集。
-# 与 v3 是并列接口，不是 v3 的升级版（v3 走知识检索，V2 走反思与深度搜索）。
 V2_ENDPOINT = "https://open.dknowc.cn/open-api/maas/deep-search/v1/search-pretty-result"
+from region_gate import normalize_region, service_area_payload, RegionInputError  # noqa: E402
+
 SKILL_ROOT = Path(__file__).resolve().parent.parent
 SEARCH_RESULTS_DIR = SKILL_ROOT / "official-docs" / "search-results"
 
 # V2 默认调优参数（2026-12-03 实测依据，勿随意删改）：
-# - 默认只传 query 时 V2 只做约 2 组规划检索，召回明显弱于 v3；
+# - 默认只传 query 时 V2 只做约 2 组规划检索，召回明显弱于旧接口 v3；
 # - 显式传 areas 数组 + 全渠道 + PROVISION 粒度 + 8 段 + 25000 预算后，子查询扩到 8–14 组、
-#   召回量与快照数反超 v3（同一柯桥区意见题：187 篇/63 快照 vs v3 150 篇/67 快照）。
+#   召回量与快照数反超旧接口 v3（同一柯桥区意见题：187 篇/63 快照 vs v3 150 篇/67 快照）。
 # - segmentCount/MaterialLength 是"每次上游调用的上限"，不设反而更小。
 V2_DEFAULT_SEARCH_TYPE = ["policy", "affair", "govSite", "qa"]
 V2_DEFAULT_SEARCH_CHANNEL = ["govSearch", "webSearch"]
@@ -123,7 +130,7 @@ def _pick(*values: Optional[str]) -> str:
 
 
 def _split_areas(value: Optional[str]) -> List[str]:
-    """v3 支持一次传多个地域：按逗号/顿号/分号拆分；单个地域直接使用。"""
+    """一次可传多个地域：按逗号/顿号/分号拆分；单个地域直接使用。"""
     if not value:
         return []
     areas: List[str] = []
@@ -147,14 +154,14 @@ def _split_csv(value: Optional[str]) -> List[str]:
 
 
 def _build_payload(args: argparse.Namespace) -> Dict[str, Any]:
-    if getattr(args, "api", "v3") == "v2":
+    if getattr(args, "api", "v2") == "v2":
         return _build_v2_payload(args)
 
     payload: Dict[str, Any] = {"query": args.question}
 
-    areas = _split_areas(args.area)
-    if areas:
-        payload["areas"] = areas
+    region = normalize_region(getattr(args, "service_area", "") or "")
+    if region:
+        payload["areas"] = [region]
 
     if args.query_id:
         payload["queryId"] = args.query_id
@@ -187,7 +194,7 @@ def _infer_search_type_by_purpose(purpose: Optional[str]) -> List[str]:
 def _build_v2_payload(args: argparse.Namespace) -> Dict[str, Any]:
     """构造深度搜索 V2 请求体。
 
-    与 v3 的关键差异：
+    与旧接口 v3 的关键差异（v3 已移除，仅作历史对照）：
     - V2 没有 queryId，改用 traceId（1–64 字符，省略则服务端生成）；
     - V2 的 areas 是"兜底"语义（只补模型生成查询的空地域），要真正锁定地域应传 service_area
       （仅一个地域）。因此这里 areas 与 service_area 同传同一地域，两个口径都占住；
@@ -196,12 +203,11 @@ def _build_v2_payload(args: argparse.Namespace) -> Dict[str, Any]:
     """
     payload: Dict[str, Any] = {"query": args.question}
 
-    areas = _split_areas(args.area)
-    if areas:
-        payload["areas"] = areas
-        # service_area 只接受单个地域；多地域时仅 areas 生效（V2 按地域拆子查询）
-        if len(areas) == 1:
-            payload["service_area"] = areas
+    region = normalize_region(getattr(args, "service_area", "") or "")
+    if region:
+        # 客户端单值（2026-12-14 统一口径）：areas 与 service_area 各传同一地域
+        payload["areas"] = [region]
+        payload["service_area"] = [region]
 
     if args.query_id:
         payload["traceId"] = args.query_id
@@ -238,10 +244,9 @@ def _post(url: str, api_key: str, payload: Dict[str, Any], timeout: int) -> Dict
     # 来源声明（X-Dknowc-Attribution，仅统计用、不参与鉴权）：
     # 读包根 attribution.json + SKILL.md 的 version；读取失败不加头、不阻断请求。
     try:
-        from attribution import build_attribution_header, ATTRIBUTION_HEADER
-        _attr = build_attribution_header()
-        if _attr:
-            req.add_header(ATTRIBUTION_HEADER, _attr)
+        from attribution import build_maas_headers
+        for _k, _v in build_maas_headers(tool_call_id=_TOOL_CALL_ID).items():
+            req.add_header(_k, _v)
     except Exception:
         pass
 
@@ -271,9 +276,9 @@ def _post(url: str, api_key: str, payload: Dict[str, Any], timeout: int) -> Dict
 def _flatten_articles(body: Dict[str, Any]) -> List[Dict[str, Any]]:
     """把文章按源网址去重摊平，供摘要展示。
 
-    兼容两种返回结构：
-    - v3：searches[].result + common_articles（需自行合并去重）；
-    - V2：检索文章（已是去重后的最终集，不能再与 searches/common_articles 相加）。
+    兼容两种返回结构（v3 形态仅为读取历史产物保留，当前不再调用）：
+    - V2（当前唯一通道）：检索文章（已是去重后的最终集，不能再与 searches/common_articles 相加）；
+    - v3（历史）：searches[].result + common_articles（需自行合并去重）。
     """
     data = body.get("data") if isinstance(body.get("data"), dict) else {}
     seen: set = set()
@@ -337,7 +342,7 @@ def _print_summary(body: Dict[str, Any], show_materials: int) -> None:
     if final_articles:
         print("深度搜索结果（deep-search V2 反思类，检索文章为已去重最终集）")
     else:
-        print("深度搜索结果（deep-query/v3 非流式）")
+        print("深度搜索结果（deep-search V2 反思类，检索文章为已去重最终集）")
     if body.get("_elapsedSeconds"):
         print(f"总耗时：{body['_elapsedSeconds']:.2f} 秒")
 
@@ -385,14 +390,16 @@ def _print_summary(body: Dict[str, Any], show_materials: int) -> None:
 
 def main() -> None:
     parser = argparse.ArgumentParser(
-        description="深知深度搜索调用脚本（默认 deep-search/v1 V2 反思类；--api v3 走 deep-query/v3 知识检索）")
+        description="深知深度搜索调用脚本（深度搜索 V2 反思类；旧接口 v3 已移除，不再作为可选/回退通道）")
     parser.add_argument("question", help="用户复杂问题（请求体字段 query）")
-    parser.add_argument("--api", choices=["v3", "v2"], default="v2",
-                        help="深度搜索接口版本：v2（默认，deep-search/v1 反思类，召回更强、返回已去重最终集；"
-                             "单路耗时通常 25–95 秒）/ v3（deep-query/v3 知识检索，更快、响应更小，作降级备用）")
+    parser.add_argument("--api", choices=["v2"], default="v2",
+                        help="深度搜索接口版本：仅支持 v2（deep-search/v1 反思类，召回更强、返回已去重最终集；"
+                             "单路耗时通常 25–95 秒）。旧接口 v3 已于 2026-12-14 移除：失败/超时/召回为空时"
+                             "直接改用可信搜索 dkag_search.py 重搜该路，不再回退 v3。")
     parser.add_argument("--endpoint", help="覆盖深度搜索接口地址")
-    parser.add_argument("--area", help="办理地域；两版都支持逗号分隔一次传多个地域，服务端按地域拆分子查询")
-    parser.add_argument("--query-id", help="显式传入 queryId（v3）/ traceId（v2）；默认不传，返回侧以 traceId 做链路追踪")
+    parser.add_argument("--service-area", "--area", dest="service_area", default="",
+                        help="办理地域（统一入口，客户端单值）：传中文地名如「北京市」「广东省」；短名自动归一（北京→北京市）；「全国/中国」等按国家口径（省略地域字段）；不接受行政区划码或逗号多值（会 exit 2）")
+    parser.add_argument("--query-id", help="显式传入 traceId；默认不传，返回侧以 traceId 做链路追踪")
     parser.add_argument("--search-type", help="【仅 v2】检索材料类型，逗号分隔：policy / affair / govSite / qa / private。"
                                              "**三路必须按路传**：政策依据用 policy、数据支撑用 affair,qa、参考案例用 govSite"
                                              "（V2 最终集无分组字段，靠类型保三分组；不传则默认全开，三类会混在一起）。"
@@ -420,7 +427,7 @@ def main() -> None:
         args.endpoint,
         os.environ.get("DKNOWC_KNOW_DEEP_QUERY_ENDPOINT"),
         os.environ.get("DKNOWC_DEEP_QUERY_ENDPOINT"),
-        V2_ENDPOINT if args.api == "v2" else DEFAULT_ENDPOINT,
+        V2_ENDPOINT,
     )
     api_key = _pick(
         os.environ.get("DKNOWC_API_KEY"),
@@ -436,7 +443,11 @@ def main() -> None:
         print("错误：缺少 api_key，请配置环境变量 DKNOWC_API_KEY。", file=sys.stderr)
         sys.exit(2)
 
-    payload = _build_payload(args)
+    try:
+        payload = _build_payload(args)
+    except RegionInputError as exc:
+        print(f"[地域参数错误] {exc}", file=sys.stderr)
+        sys.exit(2)
     if args.show_payload:
         print("=== 请求参数 ===")
         print(json.dumps(payload, ensure_ascii=False, indent=2))

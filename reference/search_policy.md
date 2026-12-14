@@ -39,7 +39,7 @@
 
 **阶段一·首轮深度搜索（广度召回）**
 - 调用 `scripts/deep_query.py`（需 API Key）。
-- **接口版本**：默认走**深度搜索 V2**（`--api v2`，反思类：规划→检索→反思→按需补检/查证→合并，返回 `data.检索文章` 为**已去重的最终集**，召回更强）；`--api v3` 为知识检索接口（更快、响应更小），**仅用于失败回退**——V2 报错、超时或某路召回为空时，该路用 v3 重试一次；仍不足再按「阶段一某一路深度搜索失败时的回退顺序」走可信搜索重搜（见下方两级链，**不要与本节混用**）。
+- **接口版本**：**只用深度搜索 V2**（`--api v2`，反思类：规划→检索→反思→按需补检/查证→合并，返回 `data.检索文章` 为**已去重的最终集**，召回更强）。**更老的 `deep-query/v3` 已于 2026-12-14 移除**，不再作为可选或回退通道（v3 材料质量更差：同题实测无关材料 **21%** vs V2 **13%**，回退 v3 等于降级）；V2 报错/超时/召回为空时**直接改用可信搜索 `dkag_search.py --clean` 重搜该路**（见下方「回退顺序」节）。
   - ⚠️ **V2 必须保住三分组**。V2 最终集没有子查询分组字段，三类材料只能靠请求侧 `searchType` 区分——所以**每路都要带 `--purpose`**，脚本会按 purpose 自动推导类型：
     | 搜索目的 | 推导出的 searchType |
     |---|---|
@@ -50,14 +50,15 @@
   - ⚠️ **不要手工删减 V2 调优参数**（areas 数组＋全渠道＋PROVISION 粒度＋8 段＋25000 预算已内置）。实测（2026-12-03）：删掉这些参数后 V2 只做约 2 组规划检索，召回明显弱于 v3。
   ```bash
   # 默认（V2）；三路各自带 --purpose，脚本据此推导 searchType
-  python3 scripts/deep_query.py "搜索词" --area 地域 --purpose "政策依据型" \
+  python3 scripts/deep_query.py "搜索词" --service-area 地域 --purpose "政策依据型" \
       --json-only --output deep_<任务>_政策.json
-  # 降级备用（V2 异常时该路改用 v3 重试一次）
-  python3 scripts/deep_query.py "搜索词" --api v3 --area 地域 --json-only --output deep_<任务>_政策.json
+  # V2 异常（报错/超时/召回为空）时：该路直接改用可信搜索重搜，不再回退 v3
+  python3 scripts/dkag_search.py "搜索词" --service-area 地域 --clean --search-type policy \
+      --json-only --output dkag_<任务>_政策.json
   ```
 - 完整返回 JSON **立即落盘**到 `official-docs/search-results/deep_<任务>_<路名>.json` 并 `json.load` 校验，再转换：（文件名必须带任务标识——技能目录可能被多会话共享，固定路名会被并发覆盖）
   ```bash
-  python3 scripts/deep_convert.py official-docs/search-results/deep_<任务>_<路名>.json --area 地域 --purpose "搜索目的"
+  python3 scripts/deep_convert.py official-docs/search-results/deep_<任务>_<路名>.json --service-area 地域 --purpose "搜索目的"
   ```
   转换产物与 `--clean` 同构（顶层 `articles`、段落带 `id`）；真实返回**含快照（screenShotPath）、段落标题（标题链）、发布日期可信度**，如实保留；文章级文号字段 **writtenText** 已返回（`deep_convert.py` 映射为「发文字号」；部分文章携带，含少量公告类编号）。`deep_convert.py` 两种结构都认：v3 合并 `searches[].result` + `common_articles`（每篇带 `deep_group` 子查询分组）；V2 直接取 `检索文章`（**只读这一项，不再与 searches/common_articles 相加**，否则重复计数），材料类型写在 `deep_group_type`。
 
@@ -90,10 +91,10 @@
 
 如果深知搜索**脚本或接口异常**（error/ret 码异常/网络/限流），按「搜索异常处理」节执行；**空结果或素材不足不是异常**，按"搜不到"三判据走阶段三降级，降级后仍缺的才停下向用户说明缺口。
 
-**阶段一某一路深度搜索失败时的回退顺序（两级，按序执行，不得跳级）：**
+**阶段一某一路深度搜索失败时的回退顺序（一级，直接就低一档，不得跳级）：**
 
-1. **同级重试一次**：该路改用旧版深搜接口 `--api v3` 重试一次（同一数据源、同样走脚本通道，产物同样经 `deep_convert.py` 转换进合并）。
-2. **仍不足才换接口**：v3 重试后仍报错、超时，或召回为空/关键事实无支撑，才回退用可信搜索 `dkag_search.py --clean` 重搜该路素材类型。
+1. **直接改用可信搜索**：该路 V2 报错、超时（默认 600 秒）、召回为空或关键事实无支撑时，改用 `dkag_search.py --clean` 重搜该路素材类型（不同通道、产物同样进同一合并池）。
+2. **（已取消）不再回退旧接口 `deep-query/v3`**：v3 是更老的深度搜索接口，同题实测无关材料 21%（V2 为 13%），回退 v3 属**降级不升保障**；2026-12-14 决定移除该分支。
 
 **只回退失败的那一路**，其他路不受影响、不整批回退；回退产物一律进入同一合并池，并保留原 `--purpose` 以维持三分组。两级都不成，按阶段三「公开网络检索降级」处理。
 
@@ -147,13 +148,38 @@ query 从**任务对象**出发构造——不从素材类目出发，也不从�
 
 执行搜索前必须向用户展示搜索方案，至少包括：
 
-- 搜索地域：使用用户任务对应的国家、省或市，不预设具体地区。
+- 搜索地域：使用用户任务对应的国家、省或市，不预设具体地区。**属地三态见下方「地域边界」节。**
+
+### 地域边界（属地三态，2026-12-14 统一口径）
+
+**先判定"是不是属地事项"**（影响是否追问、是否带地域、结论能不能写死）：
+
+| 属于属地事项（须落到具体地域口径） | 不属于属地事项（照常写，不追问） |
+|---|---|
+| 地方性法规／地方政府规章／地方政策文件 | 公文文种选择与结构体例 |
+| 地方统计数据、地方财政/项目数据 | 国标格式规范（GB/T 9704 等） |
+| 地方办事流程、地方审批条件、地方补贴标准 | 国家层面法律、行政法规的通用规定 |
+| 地方典型案例／地方经验做法 | 通用写作写法、语言与格式规则 |
+
+**参数口径（2026-12-14 统一，全公司一致）**：地域参数统一用 `--service-area`（`--area` 为兼容别名），**客户端单值**——
+- 传中文地名：`--service-area 北京市`；短名自动归一（`北京` → `北京市`，34 项省级表）；
+- `全国`/`中国`/`国家层面` 等 → **省略地域字段**（按国家口径检索）；
+- **不接受**行政区划码（如 `110000`）、**不接受**多值（`北京,上海`）——两者都会 `exit 2`；多地域请逐地各发一次；
+- 非中文/乱写的地名（如 `abc`）同样 `exit 2`（格式不可识别）。
+
+**三态行为**：
+
+1. **属地事项 + 已给地名** → 检索 `--service-area <该地名>`（**客户端单值**，多地请逐地各发一次），query 内写明地域；**交付物在用户可见处标注「XX 市口径」**（大纲说明、材料来源行或报告页首），并说明依据来自该地文件。
+2. **属地事项 + 未给地名** → **先反问一次**："这份材料是按哪个省市的口径写？"；**不得拿国家级规定当地方结论直接写**。用户未明确答复时：只输出不含属地口径的通用部分，属地相关条目统一标注"口径待确认"，**不得默认某一地**。
+3. **非属地事项** → 照常写作，**不追问地域**、不加地域标注。
+
+**反例（会被审稿挑出）**：用户问"我们市新能源汽车补贴怎么申请"（属地事项、未给地名），直接按国家补贴政策作答——属地补贴标准由地方定，国家级结论不等于该市口径。
 - 搜索条件：**每条 query 的原文**（按"Query 生成原则"的启动句式构造）及其目的——用户确认的就是实际执行的句子，可直接修改。
 - 素材类型：政策依据型、数据支撑型、参考案例型。
 - 使用边界：哪些材料可作为政策依据，哪些只能作为案例或表述参考。
 - 补搜说明：告知用户方案确认后，边界内的缺口补搜将自动执行并记入研究资料（越界会先确认）。
 
-用户可见的搜索方案不得展示脚本参数、命令或输出文件名。不得出现 `--area`、`--search-type`、`--no-policy`、`--search-channel`、`--clean`、`--output` 等参数，也不得设置“参数”列或“参数：...”字段。参数选择属于内部执行细节，用户确认搜索方向和范围后，由 Agent 按本文件规则自行映射为深知搜索脚本调用。
+用户可见的搜索方案不得展示脚本参数、命令或输出文件名。不得出现 `--service-area`（`--service-area` 为兼容别名）、`--search-type`、`--no-policy`、`--search-channel`、`--clean`、`--output` 等参数，也不得设置“参数”列或“参数：...”字段。参数选择属于内部执行细节，用户确认搜索方向和范围后，由 Agent 按本文件规则自行映射为深知搜索脚本调用。
 
 不要为“表述参考型”单独设计 query 或单独搜索。表述参考来自政策依据、数据支撑、参考案例等已召回材料中的行文方式、结构和措辞，只能作为写作表达参考，不列入独立检索计划。
 
@@ -221,9 +247,9 @@ query 从**任务对象**出发构造——不从素材类目出发，也不从�
 
 一、政策依据
 
-- 国家级相关政策：单独 query，`--area 中国`
-- 本省/直辖市相关政策：单独 query，`--area 省名/直辖市名`
-- 本市相关政策：如适用，单独 query，`--area 市名`
+- 国家级相关政策：单独 query，**不带地域参数**（或传 `--service-area 全国`，会被归一为「省略」）
+- 本省/直辖市相关政策：单独 query，`--service-area 省名/直辖市名`（短名可写「浙江」，自动归一为「浙江省」）
+- 本市相关政策：如适用，单独 query，`--service-area 市名`
 - 政策依据型检索默认使用 `--search-type policy`；规范性文件清单（policyFiles，含发文字号）默认随结果返回，无需附加参数，加 `--no-policy` 可关闭（一般不关闭）。
 
 二、数据支撑
@@ -257,13 +283,13 @@ query 从**任务对象**出发构造——不从素材类目出发，也不从�
 单次搜索：
 
 ```bash
-python3 scripts/dkag_search.py "搜索词" --area 地域 --time 2025年 --clean --output result_地域.json
+python3 scripts/dkag_search.py "搜索词" --service-area 地域 --time 2025年 --clean --output result_地域.json
 ```
 
 如无明确单个时间点，省略 `--time`：
 
 ```bash
-python3 scripts/dkag_search.py "搜索词" --area 地域 --clean --output result_地域.json
+python3 scripts/dkag_search.py "搜索词" --service-area 地域 --clean --output result_地域.json
 ```
 
 多次搜索合并：
@@ -277,19 +303,19 @@ python3 scripts/merge_search_results.py result1.json result2.json --output merge
 政策依据型搜索：
 
 ```bash
-python3 scripts/dkag_search.py "搜索词" --area 地域 --search-type policy --clean --output result_policy.json
+python3 scripts/dkag_search.py "搜索词" --service-area 地域 --search-type policy --clean --output result_policy.json
 ```
 
 政府站点动态、数据和案例搜索：
 
 ```bash
-python3 scripts/dkag_search.py "搜索词" --area 地域 --search-type govSite --search-channel govSearch --clean --output result_govsite.json
+python3 scripts/dkag_search.py "搜索词" --service-area 地域 --search-type govSite --search-channel govSearch --clean --output result_govsite.json
 ```
 
 政务事项、办事口径搜索：
 
 ```bash
-python3 scripts/dkag_search.py "搜索词" --area 地域 --search-type affair --clean --output result_affair.json
+python3 scripts/dkag_search.py "搜索词" --service-area 地域 --search-type affair --clean --output result_affair.json
 ```
 
 ## 素材四分类
