@@ -158,6 +158,9 @@ def convert(data, area: str, purpose: str) -> dict:
             para_id += 1
 
         article = {
+            # 1.0.7 A4（2026-12-15）：透传检索返回的**真实 文章Id**。
+            # 无 URL 材料的指纹身份只能用 文章Id，不能用序号/标题（换序即变指纹）。
+            "文章Id": clean_text(first_value(raw, "文章Id", "articleId", "article_id", "docId", "doc_id")),
             "文章标题": title,
             "发布日期": clean_text(first_value(raw, "发布日期", "date")),
             "数据源": clean_text(first_value(raw, "数据源", "source")) or "未知来源",

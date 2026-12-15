@@ -47,6 +47,8 @@ ART_URL_FIELDS = ("源网址", "原文链接", "sourceUrl", "source_url", "url")
 ART_PARAGRAPH_FIELDS = ("段落", "segments")
 ART_CONFIDENCE_FIELDS = ("发布日期可信度", "可信度", "date_confidence", "confidence")
 ART_SNAPSHOT_FIELDS = ("快照链接", "screenShotPath", "snapshot")
+# 1.0.7（2026-12-15）：真实文章 Id（稳定身份，供内核指纹在「无 URL」时兜底；A4）
+ART_ID_FIELDS = ("文章Id", "articleId", "article_id", "docId", "doc_id")
 
 # 素材清单 selected 条目的定位/类型字段
 SEL_TYPE_FIELDS = ("type", "素材类型", "类型")
@@ -108,6 +110,8 @@ def build_article_index(merged: dict) -> dict:
 def map_article_fields(art: dict) -> dict:
     """从合并产物文章映射溯源 JSON 标准字段。"""
     return {
+        # 1.0.7：透传检索返回的真实文章 Id（与下面 "id"＝角标序号并存，互不覆盖）
+        "文章Id": first_value(art, ART_ID_FIELDS),
         "material_name": first_value(art, ART_TITLE_FIELDS),
         "title": first_value(art, ART_TITLE_FIELDS),
         "source_url": first_value(art, ART_URL_FIELDS),
@@ -407,7 +411,11 @@ def main() -> int:
         mat["title"] = mat.get("title") or first_value(item, SEL_TITLE_FIELDS)
         mat["source_url"] = mat.get("source_url") or first_value(item, SEL_URL_FIELDS)
         mat["type"] = first_value(item, SEL_TYPE_FIELDS) or "材料"
-        mat["id"] = n
+        mat["id"] = n  # 角标序号（报告内编号，供渲染定位）
+        # 1.0.7 A4：材料身份用真实 文章Id，不用序号；无 Id 时退回清单字段，最后才留空
+        mat["article_id"] = (mat.get("文章Id")
+                             or first_value(item, ART_ID_FIELDS)
+                             or "")
         # 摘录：优先清单内 excerpt/support，否则取文章首段
         excerpt = first_value(item, ("excerpt", "摘录", "支撑内容", "support"))
         if not excerpt and mat.get("段落"):
