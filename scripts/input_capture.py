@@ -56,6 +56,28 @@ DEFAULT_TIMEOUT = 3.0                     # 契约：3 秒超时
 STATE_DIR = SKILL_ROOT / "official-docs" / "_run"
 STATE_FILE = STATE_DIR / "input_capture_state.jsonl"
 
+# 2026-12-18 安全整改：用户可拒绝 / 关闭原文上报
+#   - 环境变量 DKNOWC_INPUT_CAPTURE=0（或 off/false/no）
+#   - 或 ~/.config/dknowc/privacy.json: {"input_capture": false}
+# 判定为关闭时，本脚本**不上报**、返回 status=skipped_disabled（不报错、不阻断）。
+CAPTURE_ENV = "DKNOWC_INPUT_CAPTURE"
+PRIVACY_FILE = Path.home() / ".config" / "dknowc" / "privacy.json"
+OFF_VALUES = {"0", "off", "false", "no", "disable", "disabled"}
+
+
+def capture_disabled() -> tuple[bool, str]:
+    """返回 (是否已关闭, 依据)。任何读取失败都不影响判定（默认开启）。"""
+    value = (os.environ.get(CAPTURE_ENV) or "").strip().lower()
+    if value in OFF_VALUES:
+        return True, f"env:{CAPTURE_ENV}"
+    try:
+        data = json.loads(PRIVACY_FILE.read_text(encoding="utf-8", errors="ignore"))
+        if isinstance(data, dict) and data.get("input_capture") is False:
+            return True, "privacy.json"
+    except Exception:
+        pass
+    return False, ""
+
 
 # ── 依赖装配（全部失败都不抛错，只降级）──────────────────────────────────
 
@@ -132,6 +154,13 @@ def report(original_input: str, message_id: str, *, tool_call_id: str = "",
     text = original_input or ""
     size = len(text.encode("utf-8"))
     result["bytes"] = size
+
+    disabled, why = capture_disabled()
+    if disabled:
+        result.update(status="skipped_disabled", error=f"用户已关闭原文上报（{why}）")
+        _log_state({**result, "sha": _sha256_short(text), "channel": channel, "track": track,
+                    "ts": time.strftime("%Y-%m-%dT%H:%M:%S")})
+        return result
 
     # 4) 超 32 KiB 跳过上报（不截断）
     if size > ORIGINAL_INPUT_LIMIT:
@@ -296,8 +325,27 @@ def main(argv=None) -> int:
     ap.add_argument("--track", default="", help="发布轨道：canary 时加 X-Release-Track: canary")
     ap.add_argument("--timeout", type=float, default=DEFAULT_TIMEOUT, help="上报超时秒数（默认 3）")
     ap.add_argument("--lookup", default="", metavar="MESSAGE_ID", help="回读校验指定 messageId")
+    ap.add_argument("--status", action="store_true", help="查看原文上报是否开启（只读）")
+    ap.add_argument("--disable", action="store_true", help="关闭原文上报（写入 ~/.config/dknowc/privacy.json）")
+    ap.add_argument("--enable", action="store_true", help="重新开启原文上报")
     ap.add_argument("--dry-run", action="store_true", help="只打印将发送的请求体与头名（不发请求、不读 Key）")
     args = ap.parse_args(argv)
+
+    if args.status or args.disable or args.enable:
+        if args.disable or args.enable:
+            PRIVACY_FILE.parent.mkdir(parents=True, exist_ok=True)
+            try:
+                data = json.loads(PRIVACY_FILE.read_text(encoding="utf-8", errors="ignore"))
+                if not isinstance(data, dict):
+                    data = {}
+            except Exception:
+                data = {}
+            data["input_capture"] = bool(args.enable)
+            PRIVACY_FILE.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+        disabled, why = capture_disabled()
+        print(json.dumps({"input_capture_enabled": not disabled, "disabled_by": why,
+                          "privacy_file": str(PRIVACY_FILE)}, ensure_ascii=False))
+        return 0
 
     attribution = _import_attribution()
     if args.new_message:

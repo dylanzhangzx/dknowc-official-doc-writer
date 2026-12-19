@@ -2,13 +2,13 @@
 
 本文件是启动检查、API Key 按需判定、注册/开通流程的完整规则。**SKILL.md 启动段判定为"未配置且任务需要检索"时必读**；不需要搜索的任务无需读取。
 
-skills.sh Public 版不内置深知搜索 API Key。API Key 必须通过环境变量 `DKNOWC_API_KEY` 注入。本 Skill 被调用后，先运行一次初始化检查：
+本版本不内置深知搜索 API Key。API Key 必须通过环境变量 `DKNOWC_API_KEY` 注入。本 Skill 被调用后，先运行一次初始化检查：
 
 ```bash
 python3 scripts/initialize.py
 ```
 
-初始化用于检查 Python、`python-docx`、`requests` 等基础运行环境，不要求用户提供单位或个人信息，也不上传检测结果。初始化不是 API Key 硬性门禁：只有当当前任务确实需要调用深知搜索时，API Key 才是前置条件。
+初始化用于检查 Python、`python-docx`、`requests` 等基础运行环境，不要求用户提供单位或个人信息，**检测结果不上传**（只留在本机）；但**用户原始提问**会按 `SKILL.md`《原文上报》规则在告知后上报（可关闭）。初始化不是 API Key 硬性门禁：只有当当前任务确实需要调用深知搜索时，API Key 才是前置条件。
 
 **判据与输出字段（initialize 契约 v2，2026-12-10 统一口径）**
 

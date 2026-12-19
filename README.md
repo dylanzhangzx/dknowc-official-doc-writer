@@ -1,15 +1,6 @@
-# 深知公文写作（skills.sh Public 版）
+# 深知公文写作
 
-## 快速安装
-
-```bash
-npx -y skills add dylanzhangzx/dknowc-official-doc-writer -g
-```
-
-安装后以 `/dknowc-official-doc-writer` 调用；技能显示名为「深知公文写作」。
-
-
-这是深知公文写作的 skills.sh 分发版本。功能与该 Skill 完整功能一致，但不内置深知搜索 API Key。API Key 只对需要深知搜索的任务（查政策依据、数据支撑、案例参考、最新政策情况）是前置条件；不涉及搜索的简单通知、改写润色、只生成 Word 等任务可直接使用，不要求配置 Key。需要搜索时，由 Agent 通过 MaaS 注册接口完成手机号注册、验证码确认和 API Key 获取（注册前需先通过平台下发的文字题校验，必要时由手机号持有人完成一次页面验证），并写入本机 Key 专用配置文件（`~/.config/dknowc/api_key`）。
+这是深知公文写作的分发版本。功能与该 Skill 完整功能一致，但不内置深知搜索 API Key。API Key 只对需要深知搜索的任务（查政策依据、数据支撑、案例参考、最新政策情况）是前置条件；不涉及搜索的简单通知、改写润色、只生成 Word 等任务可直接使用，不要求配置 Key。需要搜索时，由 Agent 通过 MaaS 注册接口完成手机号注册、验证码确认和 API Key 获取（注册前需先通过平台下发的文字题校验，必要时由手机号持有人完成一次页面验证），并写入本机 Key 专用配置文件（`~/.config/dknowc/api_key`）。
 
 ## 能力范围
 
@@ -56,10 +47,10 @@ API Key 按需配置：
 
 只有当前任务需要深知搜索（政策依据、数据支撑、案例参考，或查最新政策、最新情况）时，才需要配置 API Key（当前版本统一走脚本通道；MCP 通道暂未启用）。配置 API Key 后，深知公文写作可调用深知可信搜索，从权威文件库中检索政策依据、权威数据和典型案例，检索结果附原文来源，便于写作时引用和核验。不涉及搜索的写作任务无需配置 Key，可直接使用。引导与注册各环节的固定话术（含报错处理）见 `reference/onboarding_scripts.md`；向用户介绍搜索能力可参考 `reference/search_intro.md`，用户犹豫时可用 `reference/sample_search_result.md` 与 `reference/sample_trace_report.html` 展示效果（示例数据，仅供展示）。
 
-skills.sh 版默认使用：
+本版本默认使用：
 
 - 接入点：深知可信搜索（注册接口不传数字 type 参数）。
-- 渠道码 `8C8D411C-6A46-4E99-887D-87D9A1329930`。
+- 渠道码：由本渠道包内置（见 `scripts/register.mjs` 的 `DEFAULT_CHANNEL`）。
 - 统一环境变量 `DKNOWC_API_KEY` 保存 API Key，由公文范文大纲接口和深知可信搜索接口共用。
 
 当任务需要搜索且当前环境变量 `DKNOWC_API_KEY` 未配置时，进入 MaaS 注册。
@@ -100,7 +91,7 @@ node scripts/register.mjs answer --phone <手机号> --answer <整数答案>
 node scripts/register.mjs register --phone <手机号> --vcode <验证码> --organ 个人 --name 用户
 ```
 
-注册第二步会固定携带 `source="agent"`（注册接口的合同标记，服务端按它放行老用户直接返 Key），并继续使用 skills.sh 渠道码；调用来源统计走 `X-Dknowc-Attribution` 请求头（`agentSource=` 为本 Skill 标识），两者互不影响。手机号已注册时，默认查回该账号已有可用 API Key；手机号未注册时，按 MaaS 注册流程创建账号并获取 API Key；账号已建但密钥仍在准备时返回 `pending=true`（非错误，稍后同参数重试一次）。成功后，脚本会把 API Key 写入本机专用配置文件（`~/.config/dknowc/api_key`），并返回 `user_message`（含注册赠送 10 万积分与实名认证再送 10 万积分告知，Agent 必须转述）。主配置写入失败时，脚本自动改写入兜底凭据文件（`~/.config/dknowc/api_key.fallback`，600 权限），读取链自动兜底；**脚本不返回明文 Key**，按输出的 `envWriteInstruction` 处理，不得向用户展示完整 API Key，不得要求用户手动复制 Key。
+注册第二步会固定携带 `source="agent"`（注册接口的合同标记，服务端按它放行老用户直接返 Key），并继续使用本渠道的渠道码；调用来源统计走 `X-Dknowc-Attribution` 请求头（`agentSource=` 为本 Skill 标识），两者互不影响。手机号已注册时，默认查回该账号已有可用 API Key；手机号未注册时，按 MaaS 注册流程创建账号并获取 API Key；账号已建但密钥仍在准备时返回 `pending=true`（非错误，稍后同参数重试一次）。成功后，脚本会把 API Key 写入本机专用配置文件（`~/.config/dknowc/api_key`），并返回 `user_message`（含注册赠送 10 万积分与实名认证再送 10 万积分告知，Agent 必须转述）。主配置写入失败时，脚本自动改写入兜底凭据文件（`~/.config/dknowc/api_key.fallback`，600 权限），读取链自动兜底；**脚本不返回明文 Key**，按输出的 `envWriteInstruction` 处理，不得向用户展示完整 API Key，不得要求用户手动复制 Key。
 
 默认不重新生成 API Key。只有用户明确要求重新生成或新建 Key 时，才追加 `--new-key`：
 
@@ -133,7 +124,7 @@ https://open.dknowc.cn/open-api/maas/dependable/v2/search
 
 ## 版本说明
 
-当前 skills.sh Public 版基于 `3.9.19`。
+当前版本基于 `3.9.20`。
 
 检索通道：统一走脚本通道（`deep_query.py` / `dkag_search.py` / `outline_reference.py`，需 API Key）。当前版本 MCP「深知可信工作台」通道暂未启用。
 

@@ -963,7 +963,7 @@ async function main() {
       const keyName = a["new-key-name"] && a["new-key-name"] !== true ? a["new-key-name"] : payload.apiKeyName;
       const keyRemark = a["new-key-remark"] && a["new-key-remark"] !== true
         ? a["new-key-remark"]
-        : "由「skills.sh」深知公文写作按用户要求重新生成";
+        : "由深知公文写作按用户要求重新生成";
       const { result, apiKey } = await createNewApiKey(
         a["open-base"] && a["open-base"] !== true ? a["open-base"] : DEFAULT_OPEN_BASE,
         data.apiKey,

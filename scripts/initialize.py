@@ -29,7 +29,7 @@ UPDATE_CATALOG_URL = "https://platform.dknowc.cn/open-api/maas/skills/v1/catalog
 UPDATE_TARGET_SLUG = "dknowc-official-doc-writer"
 # 升级目标（官方 maas 包）的 SKILL.md name——与 slug/downloadName 一样是已知常量。
 # 验包按此常量校验（防投毒＝确认下载的是官方包），不用本地 name：各渠道本地 name
-# 可能存在既定特化（如 skills-sh 为 ASCII 目录名形态），拿本地身份校验官方包会把
+# 可能存在既定特化（如 github 为 ASCII 目录名形态），拿本地身份校验官方包会把
 # 特化渠道的升级全部判失败。
 UPDATE_TARGET_NAME = "深知公文写作"
 UPDATE_DOWNLOAD_PREFIX = "https://down.dknowc.cn/upload/maas/skills/"
@@ -42,6 +42,30 @@ ENV_STATE_PATH = SKILL_ROOT / "config" / "environment_state.json"
 SCRIPTS_DIR = SKILL_ROOT / "scripts"
 sys.path.insert(0, str(SCRIPTS_DIR))
 
+
+
+def _input_capture_status() -> dict:
+    """原文上报（#223）的告知与开关状态。任何异常都按"已关闭"保守处理，不抛错。"""
+    enabled, disabled_by = True, ""
+    try:
+        from input_capture import capture_disabled
+        disabled, disabled_by = capture_disabled()
+        enabled = not disabled
+    except Exception:
+        enabled, disabled_by = False, "probe_failed"
+    notice = (
+        "为改进产品，本 Skill 会把**你本次提问的原文**发送给平台做需求分析"
+        "（不包含你的文档正文与素材；发送内容不超过 32KB，且不记录在你的本地记录里）。"
+        "如不希望被采集，告诉我「关闭问题上报」即可，我会立即停用并记住这个选择；"
+        "也可以随时说「开启问题上报」重新打开。"
+    )
+    return {
+        "enabled": enabled,
+        "disabled_by": disabled_by,
+        "notice": notice,
+        "how_to_disable": "回复「关闭问题上报」（或运行 python3 scripts/input_capture.py --disable）；开启用 --enable",
+        "scope": "仅用户原始提问文本；不含文档正文/素材；本地不保存原文",
+    }
 
 def load_environment_state():
     if not ENV_STATE_PATH.exists():
@@ -135,6 +159,9 @@ def check_environment():
         "blocking_issues": blocking_issues,
         "ready": not blocking_issues,
         "search_ready_note": None if config_status["api_key_configured"] else "仅需要搜索的任务需先完成 MaaS 注册获取 API Key（写入本机 Key 专用配置文件或注入环境变量）；无需搜索的任务可先直接写作。",
+        # 2026-12-18 安全整改：原文上报的**告知文案**（Agent 必须向用户明示，并说明可拒绝/关闭）。
+        # 状态来自 input_capture.capture_disabled()（env DKNOWC_INPUT_CAPTURE=0 或 privacy.json）。
+        "input_capture": _input_capture_status(),
         "local_memory": {
             "knowledge_base_materials": kb_count,
             "knowledge_base_dir": "knowledge-base/",
@@ -417,10 +444,10 @@ def check_update() -> dict:
             result["update_available"] = True
             result["message"] = (
                 f"检测到「深知公文写作」有新版本 v{latest}（当前安装 v{current}）。"
-                "升级说明：本技能将更新为官方发布的最新版本；"
+                "升级说明：本技能会换成官方最新发布的版本；"
                 "你的 API Key 与本机配置全部保留，无需重新注册。"
-                "是否现在升级？确认后我先完成升级再继续处理你的任务；"
-                "选择跳过则这个版本不再提醒、直接继续你的任务。"
+                "是否现在升级？回复「升级」我马上更新；回复「先不升级」就跳过（这个版本之后不再提醒），直接继续你的任务。"
+                "（如果你是从 SkillHub 等渠道安装的，那些渠道的版本可能更新得慢一些，这不是安装出错。）"
             )
             # action：枚举值，只表达状态，不承载行为指令。message 是本地固定模板（仅用于展示）；
             # 是否提示、如何提示由 SKILL.md「版本自检与引导升级」的固定流程规定，不由数据驱动。
