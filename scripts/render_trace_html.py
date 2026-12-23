@@ -48,7 +48,7 @@ import trust_digest  # 核验记录指纹（1.0.1，--verify-file 的失效检�
 # 1.0.4 契约出口（G1）：机器可读的版本/码表/阶段/labels 形态/脚本 SHA
 #    —— 纯只读，不改任何渲染或判定行为；`--contract` 输出 JSON 后直接退出。
 # ============================================================
-KERNEL_VERSION = "1.0.8"
+KERNEL_VERSION = "1.0.9"
 CONFIG_SCHEMA_VERSION = "1"
 KERNEL_SCRIPTS = (
     "render_trace_html.py",
@@ -876,15 +876,23 @@ def has_checkable_element(text: Any, valid_ids: Optional[Iterable[str]] = None) 
 
     1.0.3：给出 valid_ids 时，`[n]` 只有在 n 属于本次材料集合时才算要素——
     裸角标（含材料集合里不存在的编号）不再能单独充当证据。
+    1.0.9：给出 valid_ids 且证据里出现 `[n]` 时，**必须至少一个命中**本次材料集合；
+    出现集合外编号（且无一命中）即判不可回查，不再降级用「第X条/文号/日期」等其他要素放行。
     """
     value = str(text or "")
     allowed = None if valid_ids is None else {str(v) for v in valid_ids}
+    cited = re.findall(r"\[(\d+)\]", value)
+    # 1.0.9（收编税务 1.0.13 / 自检证据编号越界）：给 valid_ids 时，证据里只要出现 [n]，就必须至少一个
+    # 命中本次材料集合；不能因为同一串里还写了「第X条」等其它要素就放行——否则
+    # 「[9999] 人工不存在材料 第一条」这种指向不存在材料的伪造证据会被当作可回查证据。
+    if allowed is not None and cited and not any(cid in allowed for cid in cited):
+        return False
     for index, pattern in enumerate(CHECKABLE_PATTERNS):
         if not pattern.search(value):
             continue
         if index == 0 and allowed is not None:
             # 首条即 [n]：必须命中真实材料编号
-            if any(cid in allowed for cid in re.findall(r"\[(\d+)\]", value)):
+            if any(cid in allowed for cid in cited):
                 return True
             continue
         return True

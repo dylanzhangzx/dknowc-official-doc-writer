@@ -16,6 +16,7 @@
   python3 scripts/format_check.py <file> --json
 
 输出：问题清单；有错误时打印 [FORMAT-FAIL] 并 exit 1，否则 [FORMAT-PASS] exit 0。
+缺 python-docx 而校验 .docx 时：打印 [DEP-FAIL] 并 **exit 3**（硬失败，绝不降级当纯文本读、不出 [FORMAT-PASS]）。
 本脚本属产品侧校验，不修改内核脚本，不自动改写正文。
 """
 
@@ -27,6 +28,10 @@ import re
 import sys
 from dataclasses import dataclass, field
 from pathlib import Path
+
+
+class MissingDocxError(RuntimeError):
+    """缺 python-docx：.docx 无法校验 → 硬失败（exit 3），绝不降级。"""
 
 # ---------- 条款 ----------
 RULE_NAMES = {
@@ -108,8 +113,12 @@ def read_docx(path: Path):
     try:
         from docx import Document  # type: ignore
         from docx.oxml.ns import qn  # type: ignore
-    except ImportError as exc:  # pragma: no cover - 环境缺库时降级
-        raise RuntimeError("未安装 python-docx，无法校验 .docx 字体与缩进（可先转 .md/.txt）") from exc
+    except ImportError as exc:
+        # 缺库必须硬失败：绝不把 .docx（zip 字节流）当纯文本读（会出乱码误判 + 假 [FORMAT-PASS]）
+        raise MissingDocxError(
+            "缺少 python-docx：无法校验 .docx 的字体、缩进与落款（未执行校验）。"
+            "请先执行 python3 -m pip install python-docx，或改用 .md/.txt 正文。"
+        ) from exc
     doc = Document(str(path))
     texts, metas = [], []
     for para in doc.paragraphs:
@@ -602,11 +611,7 @@ def check_file(path: str, seal: str = "auto") -> list:
     metas = None
     has_image = False
     if p.suffix.lower() == ".docx":
-        try:
-            lines, metas, has_image = read_docx(p)
-        except RuntimeError as exc:
-            print(str(exc), file=sys.stderr)
-            lines, metas, has_image = read_plain(p), None, False
+        lines, metas, has_image = read_docx(p)  # 缺 python-docx → MissingDocxError（不降级）
     else:
         lines = read_plain(p)
     st = detect_structure(lines)
@@ -646,7 +651,20 @@ def main(argv=None) -> int:
     parser.add_argument("--json", action="store_true", help="输出 JSON")
     args = parser.parse_args(argv)
 
-    findings = check_file(args.file, seal=args.seal)
+    # 被校验文件是 .docx 时先做依赖硬探测：缺 python-docx → [DEP-FAIL] + exit 3，不进入任何校验
+    if Path(args.file).suffix.lower() == ".docx":
+        try:
+            import docx  # noqa: F401
+        except ImportError:
+            print("[DEP-FAIL] 缺少 python-docx：无法校验 .docx 的字体、缩进与落款；未执行校验，"
+                  "不会输出 [FORMAT-PASS]。请先执行 python3 -m pip install python-docx，"
+                  "或改用 .md/.txt 正文。", file=sys.stderr)
+            return 3
+    try:
+        findings = check_file(args.file, seal=args.seal)
+    except MissingDocxError as exc:
+        print(f"[DEP-FAIL] {exc}", file=sys.stderr)
+        return 3
     errors = [f for f in findings if f.level == "error"]
     if args.json:
         print(json.dumps({"file": args.file, "pass": not errors,
