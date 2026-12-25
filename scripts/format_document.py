@@ -611,6 +611,50 @@ SUBTITLE_FONT = '楷体_GB2312'
 SUBTITLE_SIZE = 16  # 三号
 
 
+
+# 同一段落内「层次标题句 + 正文内容」自动拆句：
+# 「一、标题。正文…」/「（一）标题。正文…」在 Markdown 写在同一行（或纯文本同段）时，
+# 生成端不再整段套用同一字体，而是拆成 标题段（黑体/楷体）+ 正文段（仿宋）。
+# 仅对一级/二级（标题字体与正文不同）生效；三级/四级与正文同为仿宋，不拆。
+INLINE_HEADING_PATTERNS = {
+    1: re.compile(r'^(?P<head>[一二三四五六七八九十]+、[^。；;：:]{1,30}?)[。；;：:]\s*(?P<rest>.+)$'),
+    2: re.compile(r'^(?P<head>（[一二三四五六七八九十]+）[^。；;：:]{1,30}?)[。；;：:]\s*(?P<rest>.+)$'),
+}
+
+
+def split_inline_heading(text, level):
+    """把「一、标题。正文内容」/「（一）标题。正文内容」拆成 (标题, 正文)；不匹配返回 None。"""
+    pattern = INLINE_HEADING_PATTERNS.get(level)
+    if pattern is None:
+        return None
+    m = pattern.match((text or "").strip())
+    if not m:
+        return None
+    head = m.group("head").strip()
+    rest = m.group("rest").strip()
+    if not rest or len(head) > 40:
+        return None
+    return head, rest
+
+
+def add_heading_paragraph(doc, text, font_name, font_size, outline_level, line_spacing, bold=False):
+    """标题段：与正文相同的首行缩进2字符与两端对齐（统一新增/后补条目的段落格式）。"""
+    para = doc.add_paragraph()
+    add_formatted_text(para, text, font_name, font_size, bold=bold)
+    set_paragraph_format(para, indent_chars=2, alignment=WD_ALIGN_PARAGRAPH.JUSTIFY,
+                         line_spacing=line_spacing)
+    set_outline_level(para, outline_level)
+    return para
+
+
+def add_body_paragraph(doc, text, font_name, font_size, line_spacing):
+    """正文段：首行缩进2字符、两端对齐。"""
+    para = doc.add_paragraph()
+    add_formatted_text(para, text, font_name, font_size)
+    set_paragraph_format(para, indent_chars=2, alignment=WD_ALIGN_PARAGRAPH.JUSTIFY,
+                         line_spacing=line_spacing)
+    return para
+
 def split_document_title(title):
     """长标题自动分行（机关通行排版）。
 
@@ -1726,33 +1770,34 @@ def create_document(content_text, output_path=None):
             i += 1
             continue
 
-        # 一级标题（## 一、XXX）
+        # 一级标题（## 一、XXX）；若标题与内容同段（## 一、XXX。内容…）→ 自动拆段
         if line_type == 'heading1':
-            content = strip_markdown_heading(stripped)
-            para = doc.add_paragraph()
-            add_formatted_text(para, content, h1_font, h1_size)
-            set_paragraph_format(para, indent_chars=2, line_spacing=body_line_spacing)
-            set_outline_level(para, 1)  # 一级标题设为2级
+            content = strip_markdown_bold(strip_markdown_heading(stripped))
+            split = split_inline_heading(content, 1)
+            if split:
+                add_heading_paragraph(doc, split[0], h1_font, h1_size, 1, body_line_spacing)
+                add_body_paragraph(doc, split[1], body_font, body_size, body_line_spacing)
+            else:
+                add_heading_paragraph(doc, content, h1_font, h1_size, 1, body_line_spacing)
             i += 1
             continue
 
-        # 二级标题（### （一）XXX）
+        # 二级标题（### （一）XXX）；若标题与内容同段 → 自动拆段
         if line_type == 'heading2':
-            content = strip_markdown_heading(stripped)
-            para = doc.add_paragraph()
-            add_formatted_text(para, content, h2_font, h2_size)
-            set_paragraph_format(para, indent_chars=2, line_spacing=body_line_spacing)
-            set_outline_level(para, 2)  # 二级标题设为3级
+            content = strip_markdown_bold(strip_markdown_heading(stripped))
+            split = split_inline_heading(content, 2)
+            if split:
+                add_heading_paragraph(doc, split[0], h2_font, h2_size, 2, body_line_spacing)
+                add_body_paragraph(doc, split[1], body_font, body_size, body_line_spacing)
+            else:
+                add_heading_paragraph(doc, content, h2_font, h2_size, 2, body_line_spacing)
             i += 1
             continue
 
-        # 三级标题（#### 1.XXX）
+        # 三级标题（#### 1.XXX）——仿宋与正文相同；统一为两端对齐+首行缩进2字符
         if line_type == 'heading3':
-            content = strip_markdown_heading(stripped)
-            para = doc.add_paragraph()
-            add_formatted_text(para, content, h3_font, h3_size, bold=h3_bold)
-            set_paragraph_format(para, indent_chars=2, line_spacing=body_line_spacing)
-            set_outline_level(para, 3)  # 三级标题设为4级
+            content = strip_markdown_bold(strip_markdown_heading(stripped))
+            add_heading_paragraph(doc, content, h3_font, h3_size, 3, body_line_spacing, bold=h3_bold)
             i += 1
             continue
 
@@ -1842,9 +1887,23 @@ def create_document(content_text, output_path=None):
         # 普通正文
         # 清理Markdown加粗标记
         clean_text = strip_markdown_bold(stripped)
-        para = doc.add_paragraph()
-        add_formatted_text(para, clean_text, body_font, body_size)
-        set_paragraph_format(para, indent_chars=2, alignment=WD_ALIGN_PARAGRAPH.JUSTIFY, line_spacing=body_line_spacing)
+        # 纯文本「一、标题。正文…」/「（一）标题。正文…」同段未拆 → 自动拆成标题段 + 正文段
+        plain_split = None
+        if re.match(r'^[一二三四五六七八九十]+、', clean_text):
+            plain_split = split_inline_heading(clean_text, 1)
+            plain_level = 1
+        elif re.match(r'^（[一二三四五六七八九十]+）', clean_text):
+            plain_split = split_inline_heading(clean_text, 2)
+            plain_level = 2
+        if plain_split:
+            if plain_level == 1:
+                add_heading_paragraph(doc, plain_split[0], h1_font, h1_size, 1, body_line_spacing)
+            else:
+                add_heading_paragraph(doc, plain_split[0], h2_font, h2_size, 2, body_line_spacing)
+            add_body_paragraph(doc, plain_split[1], body_font, body_size, body_line_spacing)
+            i += 1
+            continue
+        add_body_paragraph(doc, clean_text, body_font, body_size, body_line_spacing)
         i += 1
     
     # 保存文件

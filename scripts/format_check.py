@@ -319,6 +319,7 @@ def check_numbering(st: Structure, metas=None) -> list:
     out = []
     stack = []          # [(level, seq)] 当前祖先链
     last_seq = {}       # (level, parent_chain) -> 上一个同级序号
+    indent_groups = {}  # level -> [(行号, 首行缩进字符数, 样例)]（仅 docx）
     for i, line in enumerate(st.lines):
         s = line.strip()
         if not s:
@@ -364,6 +365,18 @@ def check_numbering(st: Structure, metas=None) -> list:
         last_seq[key] = seq
         stack.append((level, seq))
 
+        # F1c 同级序号段落首行缩进一致性（仅 docx）——2026-12-25 反馈：后补条目缩进错位。
+        if metas is not None and i < len(metas):
+            meta = metas[i]
+            chars = meta.get("first_line_indent_chars")
+            if chars is None:
+                pt = meta.get("first_line_indent_pt")
+                if pt is not None:
+                    size = _font_pt(metas, i)
+                    chars = (pt / size) if size else None
+            if chars is not None:
+                indent_groups.setdefault(level, []).append((i + 1, round(float(chars), 2), s[:24]))
+
         # F1b 字体（仅 docx）
         if metas is not None and i < len(metas):
             fonts = metas[i].get("fonts") or []
@@ -376,6 +389,14 @@ def check_numbering(st: Structure, metas=None) -> list:
             elif cjk:
                 fonts = cjk
                 norm = [f.replace("_GB2312", "").replace("GB2312", "") for f in fonts]
+                distinct = list(dict.fromkeys(norm))
+                # 同段混排：同一段落混用多种中文字体（如 黑体+仿宋）→ 字体格式错误。
+                # 标题与正文应分段：标题段按层级字体、正文段仿宋；不得同段混排。
+                if len(distinct) > 1:
+                    out.append(Finding("error" if st.is_legal else "warn", "7.3.3", i + 1,
+                                       f"同一段落混用多种中文字体：{'、'.join(distinct[:4])}",
+                                       "7.3.3：层次标题与正文分段编排——一层黑体、二层楷体、三/四层与正文仿宋，不得同段混排。",
+                                       s[:30]))
                 matched = any(any(w in f for w in want) for f in norm)
                 # 序数与标题并入正文同段（标题后紧跟句号/分号）时，只做提示：
                 # 国标约束的是"层次标题"字体，实务常见"标题句+内容同段"写法。
@@ -386,6 +407,20 @@ def check_numbering(st: Structure, metas=None) -> list:
                     out.append(Finding("error" if st.is_legal else "warn", "7.3.3", i + 1,
                                        f"第 {level} 层标题字体为「{fonts[0]}」，应为「{want[0]}」",
                                        "7.3.3：第一层黑体、第二层楷体、第三/四层仿宋。", s[:30]))
+
+    # 同级序号段落首行缩进须一致：如「一、放假时间：…」（2字符）与后补「三、门窗检查：…」（非2字符）混排 →
+    # 后补条目缩进错位。以同级多数段的缩进为基准，偏差 >0.5 字符（按 0.5 字符取整比较）即报。
+    for level, rows in sorted(indent_groups.items()):
+        if len(rows) < 2:
+            continue
+        buckets = [round(c * 2) / 2 for _, c, _ in rows]
+        base = max(set(buckets), key=buckets.count)
+        for (row, chars, sample), bucket in zip(rows, buckets):
+            if abs(bucket - base) >= 0.5:
+                out.append(Finding("error" if st.is_legal else "warn", "7.3.1", row,
+                                   f"同级序号段落首行缩进不一致：本段约 {chars:g} 字符，同级多数段约 {base:g} 字符",
+                                   "GB/T 9704-2012 7.3.1：正文每个自然段左空二字、回行顶格；新增/后补条目须改源稿后整篇重跑 format_document.py，不得单独改成品 Word。",
+                                   sample))
     return out
 
 
