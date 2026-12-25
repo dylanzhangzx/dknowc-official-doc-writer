@@ -19,6 +19,14 @@
 3＝下载或验包失败（未做任何改动）；4＝替换失败（已从备份回滚）；1＝其他错误。
 """
 
+import sys as _sys
+
+if hasattr(_sys.stdout, "reconfigure"):
+    _sys.stdout.reconfigure(encoding="utf-8")
+    if hasattr(_sys.stderr, "reconfigure"):
+        _sys.stderr.reconfigure(encoding="utf-8")
+
+
 import argparse
 import json
 import os

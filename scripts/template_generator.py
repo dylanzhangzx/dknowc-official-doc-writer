@@ -13,6 +13,14 @@
 7. 另存为红头版本
 """
 
+import sys as _sys
+
+if hasattr(_sys.stdout, "reconfigure"):
+    _sys.stdout.reconfigure(encoding="utf-8")
+    if hasattr(_sys.stderr, "reconfigure"):
+        _sys.stderr.reconfigure(encoding="utf-8")
+
+
 import sys
 import os
 import re
@@ -37,7 +45,7 @@ PROFILE_PATH = SKILL_ROOT / "config" / "user_profile.json"
 PLACEHOLDER_ORG = "XX单位"
 
 UPWARD_TYPES = {"请示", "报告"}
-DOWNWARD_TYPES = {"通知", "通报", "意见", "通告", "公告"}
+DOWNWARD_TYPES = {"通知", "通报", "意见", "通告", "公告", "决定"}
 LETTER_TYPES = {"函", "复函", "批复", "提醒函"}
 MINUTES_TYPES = {"工作会议纪要", "局长办公会议纪要", "党组会议纪要", "会议纪要"}
 

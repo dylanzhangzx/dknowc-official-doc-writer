@@ -22,6 +22,14 @@
 
 from __future__ import annotations
 
+
+import sys as _sys
+
+if hasattr(_sys.stdout, "reconfigure"):
+    _sys.stdout.reconfigure(encoding="utf-8")
+    if hasattr(_sys.stderr, "reconfigure"):
+        _sys.stderr.reconfigure(encoding="utf-8")
+
 import argparse
 import json
 import re
@@ -59,7 +67,7 @@ DATE_ALT_RE = re.compile(
 DATE_RE = re.compile(r"^\s*(\d{0,4}|[〇零一二三四五六七八九]{2,4})\s*年\s*([\d〇零一二三四五六七八九十]{1,2})\s*月\s*([\d〇零一二三四五六七八九十]{1,2})\s*日\s*$")
 CONTACT_NOTE_RE = re.compile(r"^[（(]?\s*联系人\s*[:：]")
 PLACEHOLDER_RE = re.compile(r"×{2,}|X{2,}|x{2,}|〔待[^〕]*〕|【待[^】]*】|\bTODO\b")
-SIGN_ORG_TAIL = ("政府", "办公室", "办公厅", "委员会", "局", "街道", "办事处", "公司", "中心", "学校", "医院", "处", "科", "部", "厅", "院", "所", "站", "队", "社", "会")
+SIGN_ORG_TAIL = ("政府", "办公室", "办公厅", "委员会", "局", "街道", "办事处", "公司", "中心", "学校", "医院", "处", "科", "部", "厅", "院", "所", "站", "队", "社", "会", "单位")
 CN_NUM = "一二三四五六七八九十"
 # 15 种法定公文（含复函/提醒函）关键字：只有法定公文才硬性要求成文日期与发文机关署名；
 # 发言/总结/方案等事务文书缺落款不判 error（GB/T 9704-2012 适用范围为党政机关公文）。
@@ -68,7 +76,7 @@ LEGAL_DOCTYPES = ("决议", "决定", "命令", "公报", "公告", "通告", "�
 # 事务文书排除词（复审观察 1）：这些标题虽含「报告/函」，但属事务类而非 15 种法定公文，
 # 命中即按事务文书处理（缺落款不判 error），避免"升格"误判。
 # 注意：同时含「通知/请示/批复…」等强法定词时仍按法定公文（如"关于印发《方案》的通知"）。
-TRANSACTION_TAIL = ("调研报告", "工作总结报告", "述职报告", "工作总结", "工作总结",
+TRANSACTION_TAIL = ("调研报告", "研究报告", "产业研究报告", "工作总结报告", "述职报告", "工作总结",
                     "邀请函", "实施方案", "方案", "总结", "发言", "讲话")
 STRONG_LEGAL = ("通知", "请示", "批复", "通报", "通告", "公告", "决定", "决议", "命令", "公报", "议案", "纪要")
 
@@ -254,7 +262,9 @@ def detect_structure(lines: list) -> Structure:
     # 先判事务类排除词（优先），再判法定公文关键字（复审观察 1：防止"调研报告/邀请函"等升格）
     transaction_hit = any(k in title_text for k in TRANSACTION_TAIL)
     strong_legal_hit = any(k in title_text for k in STRONG_LEGAL)
-    st.is_legal = (not (transaction_hit and not strong_legal_hit)) and any(k in title_text for k in LEGAL_DOCTYPES)
+    # 文种感知（2026-12-24）：会议纪要按纪要格式（日期在红头区、文末无署名）→ 不套法定公文文末落款/日期硬要求
+    minutes_like = "纪要" in title_text
+    st.is_legal = (not minutes_like) and (not (transaction_hit and not strong_legal_hit)) and any(k in title_text for k in LEGAL_DOCTYPES)
     return st
 
 
@@ -274,10 +284,16 @@ def check_placeholders(st: Structure) -> list:
         hits = PLACEHOLDER_RE.findall(line)
         if not hits:
             continue
-        if i in key_idx:
+        if i in key_idx and CONTACT_NOTE_RE.match(line.strip()):
+            # 2026-12-24 口径统一：联系人可按文种标准用 ×× 占位并列入待填清单
+            out.append(Finding("warn", "placeholder", i + 1,
+                               f"联系人占位：{'/'.join(hits[:3])}（可保留，须在交付说明列待填清单）",
+                               "真实信息缺失时联系人可写 ×× + 待填清单；请尽量补实。",
+                               line.strip()[:40]))
+        elif i in key_idx:
             out.append(Finding("error", "placeholder", i + 1,
                                f"关键位置出现占位：{'/'.join(hits[:3])}",
-                               "标题、发文机关署名、成文日期、联系人不得留 ×× 占位，必须补实或改写措辞。",
+                               "标题、发文机关署名、成文日期不得留 ×× 占位，必须补实或改写措辞。",
                                line.strip()[:40]))
         else:
             out.append(Finding("info", "placeholder", i + 1,
@@ -364,15 +380,12 @@ def check_numbering(st: Structure, metas=None) -> list:
                 # 序数与标题并入正文同段（标题后紧跟句号/分号）时，只做提示：
                 # 国标约束的是"层次标题"字体，实务常见"标题句+内容同段"写法。
                 pure_heading = not re.search(r"[。；;]", s)
-                if not matched:
-                    if pure_heading:
-                        out.append(Finding("error", "7.3.3", i + 1,
-                                           f"第 {level} 层标题字体为「{fonts[0]}」，应为「{want[0]}」",
-                                           "7.3.3：第一层黑体、第二层楷体、第三/四层仿宋。", s[:30]))
-                    else:
-                        out.append(Finding("warn", "7.3.3", i + 1,
-                                           f"第 {level} 层序数+标题并入正文段，整段未见「{want[0]}」",
-                                           "建议把序号+标题部分用楷体（三/四层用仿宋）、正文用仿宋。", s[:30]))
+                if not matched and pure_heading:
+                    # 2026-12-24 反馈：序数+标题并入正文同段（标题句）时，国标约束的是
+                    # 「层次标题」字体，正文段允许仿宋 → 不再对同段标题句发楷体 WARN（避免必然噪音）。
+                    out.append(Finding("error" if st.is_legal else "warn", "7.3.3", i + 1,
+                                       f"第 {level} 层标题字体为「{fonts[0]}」，应为「{want[0]}」",
+                                       "7.3.3：第一层黑体、第二层楷体、第三/四层仿宋。", s[:30]))
     return out
 
 
@@ -451,7 +464,7 @@ def check_note(st: Structure, metas=None) -> list:
     content = re.sub(r"[（()）\s　:：,，;；、。]", "", stripped)
     for kw in ("联系人", "联系电话", "联系方式", "电话", "姓名", "手机"):
         content = content.replace(kw, "")
-    if not re.search(r"[0-9A-Za-z\u4e00-\u9fff]", content):
+    if not re.search(r"[0-9A-Za-z\u4e00-\u9fff×Xx]", content):
         out.append(Finding("error", "placeholder", row, "联系人附注整行留空（无姓名、无电话）",
                            "附注联系人须写实：姓名＋联系电话（真实信息缺失用 ×× 并列入待填清单，但不得整行空白）。",
                            stripped[:40]))
@@ -581,7 +594,7 @@ def check_signature(st: Structure, metas=None, seal: str = "auto", has_image: bo
         ri = meta.get("right_indent_pt")
         pt = _font_pt(metas, st.signature_idx)
         if ri is None or ri <= 0:
-            out.append(Finding("error", "7.3.5.2", row, "发文机关署名未右空二字",
+            out.append(Finding("error" if st.is_legal else "warn", "7.3.5.2", row, "发文机关署名未右空二字",
                                "7.3.5.2：署名右对齐并右空二字。", st.lines[st.signature_idx].strip()[:40]))
         elif abs(ri - 2 * pt) > 2 * pt:
             out.append(Finding("warn", "7.3.5.2", row, f"署名右缩进 {ri:.1f}pt，与右空二字（约 {2 * pt:.0f}pt）差异较大",
@@ -651,6 +664,10 @@ def main(argv=None) -> int:
     parser.add_argument("--json", action="store_true", help="输出 JSON")
     args = parser.parse_args(argv)
 
+    if not Path(args.file).exists():
+        print(f"错误：输入文件不存在: {args.file}", file=sys.stderr)
+        return 2
+
     # 被校验文件是 .docx 时先做依赖硬探测：缺 python-docx → [DEP-FAIL] + exit 3，不进入任何校验
     if Path(args.file).suffix.lower() == ".docx":
         try:
@@ -665,6 +682,9 @@ def main(argv=None) -> int:
     except MissingDocxError as exc:
         print(f"[DEP-FAIL] {exc}", file=sys.stderr)
         return 3
+    except Exception as exc:  # noqa: BLE001 - 文件损坏/无法读取：给一行式可读错误，不抛原始堆栈
+        print(f"错误：无法读取文件 {args.file}: {type(exc).__name__}: {exc}", file=sys.stderr)
+        return 2
     errors = [f for f in findings if f.level == "error"]
     if args.json:
         print(json.dumps({"file": args.file, "pass": not errors,

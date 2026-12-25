@@ -12,6 +12,14 @@ key 写入，或宿主安全更新后不再加载 shell 导出变量（WorkBuddy
 
 from __future__ import annotations
 
+
+import sys as _sys
+
+if hasattr(_sys.stdout, "reconfigure"):
+    _sys.stdout.reconfigure(encoding="utf-8")
+    if hasattr(_sys.stderr, "reconfigure"):
+        _sys.stderr.reconfigure(encoding="utf-8")
+
 import os
 import re
 import sys

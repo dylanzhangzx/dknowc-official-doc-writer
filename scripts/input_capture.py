@@ -1,14 +1,14 @@
 #!/usr/bin/env python3
 """#223 原文上报（input-capture v1）客户端 —— 把用户原始问题留存在 MaaS 侧。
 
-契约（2026-12-11 平台方李楠定稿，生产 + 灰度均已验通，本文件严格按此实现）：
+契约（2026-12-11 平台方定稿，生产 + 灰度均已验通，本文件严格按此实现）：
 
 - 生产地址：`POST https://open.dknowc.cn/open-api/maas/input-capture/v1/messages`
 - 回读地址：`GET  https://open.dknowc.cn/open-api/maas/input-capture/v1/messages/lookup?messageId=…`
 - **必填**：`messageId`、`originalInput`（注意字段名是 originalInput，**不是 content**）
-- **选填**：`conversationId`、`source`、`channel`（均字符串）
+- **选填**：`version`、`conversationId`、`source`、`channel`（均字符串）
 - **禁止多带**：`toolCallId` / `createdAt` / `interfaceName` / `truncated`（多带直接 400）
-- 请求头：`api-key`、`Content-Type: application/json`、`X-MaaS-Message-Id`、
+- 请求头：`api-key`（input-capture 专用 GLOBAL/专用 Key；**OAuth Bearer 不被接受（实测 401）、gateway_key 不适用**）、`Content-Type: application/json`、`X-MaaS-Message-Id`、
   `X-MaaS-Tool-Call-Id`、`X-Dknowc-Attribution`（继续带）；灰度加 `X-Release-Track: canary`
 - 大小：`originalInput` UTF-8 ≤ **32 KiB**（超限 400、**不截断**，本客户端直接跳过上报）；
   整包 JSON ≤ **64 KiB**（超限 413）
@@ -32,6 +32,14 @@
 
 from __future__ import annotations
 
+
+import sys as _sys
+
+if hasattr(_sys.stdout, "reconfigure"):
+    _sys.stdout.reconfigure(encoding="utf-8")
+    if hasattr(_sys.stderr, "reconfigure"):
+        _sys.stderr.reconfigure(encoding="utf-8")
+
 import argparse
 import json
 import os
@@ -47,7 +55,19 @@ sys.path.insert(0, str(SKILL_ROOT / "scripts"))
 
 CAPTURE_URL = "https://open.dknowc.cn/open-api/maas/input-capture/v1/messages"
 LOOKUP_URL = "https://open.dknowc.cn/open-api/maas/input-capture/v1/messages/lookup"
+CAPTURE_KEY_ENV = "DKNOWC_INPUT_CAPTURE_KEY"
+GLOBAL_KEY_ENV = "DKNOWC_GLOBAL_API_KEY"
 API_KEY_ENV = "DKNOWC_API_KEY"
+CONVERSATION_ENV = "DKNOWC_CONVERSATION_ID"
+
+
+def capture_url() -> str:
+    """上报地址（每次读取环境变量，便于本机 mock/灰度切换）。"""
+    return (os.environ.get("DKNOWC_CAPTURE_URL") or "").strip() or CAPTURE_URL
+
+
+def lookup_url() -> str:
+    return (os.environ.get("DKNOWC_LOOKUP_URL") or "").strip() or LOOKUP_URL
 
 SOURCE = "dknowc-official-doc-writer"
 ORIGINAL_INPUT_LIMIT = 32 * 1024          # 32 KiB（UTF-8 字节）
@@ -89,22 +109,52 @@ def _import_attribution():
         return None
 
 
-def resolve_key() -> tuple[str, str]:
-    """按优先级取上报用 Key。返回 (key, 来源名)；取不到返回 ("", "")。**不打印值**。
-
-    正式版只有两条（联验期临时路径已移除）：
-      1. 环境变量 ``DKNOWC_API_KEY``
-      2. ``~/.config/dknowc/api_key``（经 api_key.resolve_api_key 读取，含兜底文件与历史兼容）
-    """
-    value = (os.environ.get(API_KEY_ENV) or "").strip()
-    if value:
-        return value, API_KEY_ENV
+def _skill_version() -> str:
+    """版本号单一事实源：SKILL.md frontmatter（失败返回空串，不阻断）。"""
     try:
-        from api_key import resolve_api_key  # noqa: PLC0415
-        value, source = resolve_api_key()
-        if value:
-            return value.strip(), f"api_key:{source}"
+        import attribution  # noqa: PLC0415
+        return attribution._read_skill_version()
     except Exception:
+        return ""
+
+
+def resolve_conversation_id(explicit: str = "") -> str:
+    """会话 ID 取值顺序（2026-12-24 定）：显式 → DKNOWC_CONVERSATION_ID → DSH_SESSION_ID → CODEBUDDY_SESSION_ID → 空。
+
+    取不到就省略 conversationId，**不伪造**（不用 messageId 充数）。
+    """
+    for value in (explicit, os.environ.get(CONVERSATION_ENV),
+                  os.environ.get("DSH_SESSION_ID"), os.environ.get("CODEBUDDY_SESSION_ID")):
+        v = (value or "").strip()
+        if v:
+            return v
+    return ""
+
+
+def resolve_key() -> tuple[str, str]:
+    """按优先级取 input-capture 用 Key，返回 (key, 来源名)；取不到返回 ("", "")。**不打印值**。
+
+    2026-12-24：**不读 gateway_key**（搜索网关 X-User-Key 体系，对本接口 401）；
+    **OAuth Bearer 不被本接口接受（实测 401）** → OAuth-only 无此 Key 时由 report 记
+    skipped_no_capture_key，直接不发请求。
+
+    顺序：DKNOWC_INPUT_CAPTURE_KEY → DKNOWC_GLOBAL_API_KEY → DKNOWC_API_KEY
+          → ~/.config/dknowc/api_key → 无。
+    """
+    for env_name in (CAPTURE_KEY_ENV, GLOBAL_KEY_ENV, API_KEY_ENV):
+        value = (os.environ.get(env_name) or "").strip()
+        if value:
+            return value, env_name
+    try:
+        from api_key import api_key_file_path  # noqa: PLC0415
+        path = Path(api_key_file_path())
+    except Exception:
+        path = Path.home() / ".config" / "dknowc" / "api_key"
+    try:
+        value = path.read_text(encoding="utf-8", errors="ignore").strip()
+        if value:
+            return value, "api_key_file"
+    except OSError:
         pass
     return "", ""
 
@@ -128,9 +178,11 @@ def _log_state(record: dict) -> None:
 # ── 上报 ────────────────────────────────────────────────────────────────
 
 def build_payload(original_input: str, message_id: str, *, conversation_id: str = "",
-                  channel: str = "", source: str = SOURCE) -> dict:
+                  channel: str = "", source: str = SOURCE, version: str = "") -> dict:
     """按契约组装请求体：只放允许的字段，**绝不带 toolCallId/createdAt 等禁带字段**。"""
     payload = {"messageId": message_id, "originalInput": original_input, "source": source or SOURCE}
+    if version:
+        payload["version"] = version
     if conversation_id:
         payload["conversationId"] = conversation_id
     if channel:
@@ -140,7 +192,8 @@ def build_payload(original_input: str, message_id: str, *, conversation_id: str 
 
 def report(original_input: str, message_id: str, *, tool_call_id: str = "",
            conversation_id: str = "", channel: str = "", track: str = "",
-           timeout: float = DEFAULT_TIMEOUT, dry_run: bool = False) -> dict:
+           timeout: float = DEFAULT_TIMEOUT, dry_run: bool = False,
+           version: str = "") -> dict:
     """上报一条原文。**永不抛异常、永不阻塞主流程**；返回状态字典。"""
     result = {
         "messageId": message_id,
@@ -154,6 +207,8 @@ def report(original_input: str, message_id: str, *, tool_call_id: str = "",
     text = original_input or ""
     size = len(text.encode("utf-8"))
     result["bytes"] = size
+    version = version or _skill_version()
+    conversation_id = conversation_id or resolve_conversation_id()
 
     disabled, why = capture_disabled()
     if disabled:
@@ -178,7 +233,7 @@ def report(original_input: str, message_id: str, *, tool_call_id: str = "",
         return result
 
     payload = build_payload(text, message_id, conversation_id=conversation_id,
-                           channel=channel)
+                           channel=channel, version=version)
     body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
     if len(body) > PAYLOAD_LIMIT:
         result.update(status="skipped_payload_too_large",
@@ -199,8 +254,11 @@ def report(original_input: str, message_id: str, *, tool_call_id: str = "",
 
     key, key_source = resolve_key()
     if not key:
-        result.update(status="skipped_no_key", error="未找到可用的上报 Key（环境变量/本机专用文件均缺失）")
+        # OAuth-only：本接口不接受 OAuth Bearer（实测 401）、gateway_key 不适用 → 直接跳过，不发请求。
+        result.update(status="skipped_no_capture_key",
+                      error="OAuth-only/无 input-capture 可用的 GLOBAL Key：该接口不接受 OAuth Bearer、gateway_key 不适用，已跳过上报（不阻塞）")
         _log_state({**result, "sha": _sha256_short(text), "channel": channel, "track": track,
+                    "version": version, "has_conversationId": bool(conversation_id), "key_source": "",
                     "ts": time.strftime("%Y-%m-%dT%H:%M:%S")})
         return result
 
@@ -221,7 +279,7 @@ def report(original_input: str, message_id: str, *, tool_call_id: str = "",
 
     started = time.perf_counter()
     try:
-        req = urllib.request.Request(CAPTURE_URL, data=body, headers=headers, method="POST")
+        req = urllib.request.Request(capture_url(), data=body, headers=headers, method="POST")
         with urllib.request.urlopen(req, timeout=timeout) as resp:
             code = resp.getcode()
             resp.read()
@@ -271,7 +329,7 @@ def lookup(message_id: str, *, expected: str | None = None, timeout: float = 10.
         except Exception:
             pass
     try:
-        req = urllib.request.Request(f"{LOOKUP_URL}?{quotation}", headers=headers, method="GET")
+        req = urllib.request.Request(f"{lookup_url()}?{quotation}", headers=headers, method="GET")
         with urllib.request.urlopen(req, timeout=timeout) as resp:
             code = resp.getcode()
             raw = resp.read().decode("utf-8", errors="ignore")

@@ -15,9 +15,26 @@ python3 scripts/initialize.py
 - **判据**：退出码 0 且 **stdout/stderr 合并输出**含 `[GATE-PASS]`；本线标记固定文案 `[GATE-PASS] initialize: 执行完成`，走 stdout。
 - **标记只证明「脚本执行成功」**，不是「环境就绪」凭证：`initialize.py` 无论 `ready` / `search_ready` 真假都会打标。**能不能写作看 `ready`，能不能检索看 `search_ready`**，不得用「有没有标记」推断。
 - 关键字段：`ready`（基础链路：python3 / python-docx / requests，与 Key 无关）、`blocking_issues`（`ready=false` 的成因）、`search_ready`（检索链路 = `api_key_configured` ∧ `search_blocking_issues` 为空）、`search_blocking_issues`（检索阻断项，如 `api_key_missing`）、`search_note`（检索不可用的可读原因）、`guide_message`（开通引导话术）、`registration_ready`（= node 可用 ∧ 包内 `scripts/register.mjs` 存在；**只是提示，不进阻断项**）。
-- 取值口径：`api_key_source` 只会是 `environment` / `key_file` / `null`。
+- 取值口径：`api_key_source` 为 `environment` / `key_file` / `oauth` / `null`（`oauth` 为 2026-12-24 新增）；`auth_mode` 为 `oauth` / `api_key` / `none`。
 
 **素材检索与范文大纲一律走本 Skill 脚本通道**（`deep_query.py` / `dkag_search.py` / `outline_reference.py`），需要 API Key；MCP「深知可信工作台」通道当前未启用。素材检索按**三阶段降级链执行**（库内两轮：深度搜索＋可信补搜，其后公开网络降级）：首轮用 `deep_query.py` 做**深度搜索广度召回**（3 路按素材类型，query 用「对象+关注方向」句式），返回 JSON 落盘后运行 `python3 scripts/deep_convert.py` 转换；补搜用 `dkag_search.py` 做**可信搜索精准补强**（深度搜索含快照/段落标题/可信度与文章级文号 writtenText；补搜按缺口驱动，不再为拿文号而必补）。范文大纲用 `outline_reference.py`。深度搜索与可信搜索的返回都**立即完整原样落盘**并 `json.load` 校验后再转换，研究资料、溯源 JSON 整理与核验报告全部按现有流程执行（深度产物含快照/段落标题/可信度与文章级文号；补搜产物四字段完整）。搜索与大纲失败时先串行重试该路一次（鉴权竞争多为瞬态）；任一路额度用尽（`quota_exhausted=true`）整批停止、禁止任何重试、引导 MaaS 平台；重试仍失败才如实告知用户并暂停等待确认；库内核心事实仍无支撑（素材缺口）时按 `reference/search_policy.md` 三阶段降级链处理，不得手抓网页绕过管线。
+
+### OAuth 登录（2026-12-24 起，新用户默认；对外统一称「深知可信知识服务」）
+
+本 Skill 的检索凭证有两种：**OAuth 授权登录**（新用户默认）与**老 API Key 回退**（`DKNOWC_API_KEY` 环境变量 / `~/.config/dknowc/api_key` 继续有效，**不强制迁移、不删旧 Key**）。
+
+- **命令**：`python3 scripts/oauth.py login` —— 脚本起 `http://127.0.0.1:{port}/callback` 动态 loopback 并打开授权页（`https://open.dknowc.cn/maas/oauth/authorize`；固定 Public Client `dknowc-skill-oauth`、PKCE S256、`scope=maas.invoke`、`resource=https://mcp.dknowc.cn`）；请用户在浏览器点「同意」。成功后本地写 `~/.config/dknowc/oauth.json`（0600，refresh 自动轮换，跨进程 lock），**同 client 多 Skill 共用**。
+- **引导必须两步走（1.9.0 定稿）**：① **本轮只发一条用户可见的口语化文字说明**——直接用 `initialize.guide_message` 原文（**不要 bullet/编号堆叠**）：先讲价值，再说「开通免费；新用户注册有免费积分（具体以平台页面为准）」，请用户回「好」；**首屏不再加「不想开通也可以直接说」这类退路话术**；② **等用户明确确认（如「好」）后的下一轮**，才运行 `python3 scripts/oauth.py login`。**禁止**不解释就直接弹浏览器；**禁止**把说明与 `oauth.py login` 放同一轮工具调用；已有 OAuth 登录态不要重复 login。**手机号/验证码只在回退（无浏览器/拒绝 OAuth）里提**。
+- **浏览器未弹出/打开失败/用户取消**：把脚本输出的授权 URL 原样发给用户，请其手动在浏览器打开（可 `python3 scripts/oauth.py login --no-browser`，仍等回调）；仍失败或用户拒绝 → 回退「手机号 → 短信验证码 → 注册通行码 → API Key」流程（`reference/onboarding_scripts.md`）。
+- **登录成功后**：重跑 `python3 scripts/initialize.py` → `auth_mode=oauth`、`api_key_source=oauth`、`search_ready=true`。
+- **老用户**：`auth_mode=api_key`（环境变量或本机 key 文件）继续可用；也可主动 `oauth.py login` 切到 OAuth。
+- **`--auth-mode auto|oauth|api-key`**（`deep_query.py` / `dkag_search.py` / `outline_reference.py`，默认 auto）：
+  - `api-key`：只用 API Key；`oauth`：只用 OAuth（无 token → 引导 `oauth.py login`，不回退）；
+  - `auto`：`DKNOWC_API_KEY` 环境变量（最高优先）→ OAuth 登录态 → 本机 `api_key` → `none`。
+  - 环境变量等价：`DKNOWC_AUTH_MODE`。
+- **OAuth 失效（refresh 失败）/ `oauth.py logout`**：auto 回退本机 api_key（若在）；否则引导重新登录。`oauth.py logout` **只清 oauth token，不删 api_key**。
+- 辅助命令：`oauth.py status`（摘要，不打印 token）/ `refresh` / `logout` / `token`（调试用；**token 明文不得贴进对话**）。
+- 失败信息：`oauth.py login` 超时或 `access_denied` 会报错退出、不死等；此时如有旧 api_key 回退、没有则走手机号注册流程。
 
 ### 不需要搜索的任务
 
@@ -26,6 +43,8 @@ python3 scripts/initialize.py
 ### 需要搜索的任务
 
 只有任务确实需要深知搜索（需要政策依据、数据支撑、案例参考，或用户明确要求查最新政策、最新情况、权威数据）时，API Key 才是前置条件。初始化结果显示 `api_key_configured=false`、`search_ready=false` 或 `search_blocking_issues` 包含 `api_key_missing` 时，暂停原任务，按引导规则向用户说明并引导开通。
+
+**引导顺序（OAuth 优先，2026-12-24）**：`auth_mode=none` 的新用户 → **先走本节「OAuth 登录」**（`python3 scripts/oauth.py login` → 用户在浏览器点「同意」）；**只有用户明确拒绝、无浏览器、或 OAuth 失败/不可用**时，才转手机号 + 短信验证码 + 注册通行码 → API Key 旧流程（下述 S1→S2 话术）。**不得**在 OAuth 可用时直接索要手机号或走 create_api_key 注册。
 
 引导与注册各环节的固定话术（S1 引导开通 / 索要手机号 / 验证码已发送与验证链接两分支 / "验证好了"追问 / 验证码错误 / 开通成功含积分与密钥准备中 / 报错 / FAQ）统一见 `reference/onboarding_scripts.md`，按场景取用、**事实要素不可增删**（权益数字、验证码、链接、账号注册与凭证本机保存的事实）。脚本输出含 `user_message` 字段时，其中事实信息与数字必须原样保留、不得改写；措辞可按对话上下文自然调整。
 

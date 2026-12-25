@@ -9,6 +9,14 @@
 - 架构：template_generator.py 调用本文件的函数进行正文排版
 """
 
+import sys as _sys
+
+if hasattr(_sys.stdout, "reconfigure"):
+    _sys.stdout.reconfigure(encoding="utf-8")
+    if hasattr(_sys.stderr, "reconfigure"):
+        _sys.stderr.reconfigure(encoding="utf-8")
+
+
 import argparse
 import json
 import os

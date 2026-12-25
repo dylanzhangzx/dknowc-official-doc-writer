@@ -3,7 +3,7 @@
 
 依据与 MaaS 平台方约定的调用来源统计方案：
 
-- 声明格式（单行纯 ASCII）：`kind=skill;agentSource=dknowc-official-doc-writer;version=3.9.22;channel=github`
+- 声明格式（单行纯 ASCII）：`kind=skill;agentSource=dknowc-official-doc-writer;version=3.10.0;channel=github`
   （头内键名为 agentSource——2026-10-09 平台方改名，区别于注册 body 的 `source="agent"` 合同标记）
 - kind/source/channel 读自**包根 `attribution.json`**（json 字段名不变；渠道差异由打包期改这一个文件表达）；
 - **version 运行时从 SKILL.md frontmatter 解析**（单一事实源，不硬编码）；
@@ -18,6 +18,14 @@
 """
 
 from __future__ import annotations
+
+
+import sys as _sys
+
+if hasattr(_sys.stdout, "reconfigure"):
+    _sys.stdout.reconfigure(encoding="utf-8")
+    if hasattr(_sys.stderr, "reconfigure"):
+        _sys.stderr.reconfigure(encoding="utf-8")
 
 import json
 import os
@@ -62,7 +70,7 @@ def build_attribution_header() -> str | None:
 if __name__ == "__main__":
     print(build_attribution_header() or "(无声明：attribution.json 缺失或 source 为空)")
 
-# ── #223 原文上报相关头（2026-12-11 李楠契约）──────────────────────────────
+# ── #223 原文上报相关头（2026-12-11 平台方契约）──────────────────────────────
 # 一条用户消息对应一个 messageId，该消息派生的**所有**业务调用都要带 X-MaaS-Message-Id；
 # 一次逻辑工具调用对应一个 toolCallId，重试复用同一个 ID。
 MESSAGE_ID_HEADER = "X-MaaS-Message-Id"

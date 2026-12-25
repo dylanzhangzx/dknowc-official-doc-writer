@@ -6,6 +6,14 @@
 任何失败都不阻断初始化、不影响退出语义；升级动作由 Agent 在用户明确同意后执行（见 SKILL.md）。
 """
 
+import sys as _sys
+
+if hasattr(_sys.stdout, "reconfigure"):
+    _sys.stdout.reconfigure(encoding="utf-8")
+    if hasattr(_sys.stderr, "reconfigure"):
+        _sys.stderr.reconfigure(encoding="utf-8")
+
+
 import argparse
 import json
 import os
@@ -136,6 +144,11 @@ def check_environment():
         "api_key_env": API_KEY_ENV,
         "api_key_source": config_status["api_key_source"],
         "api_key_hint": config_status["api_key_hint"],
+        # 2026-12-24 OAuth：auth_mode ∈ oauth|api_key|none；oauth=登录态摘要（不含 token）
+        "auth_mode": config_status.get("auth_mode") or ("api_key" if config_status["api_key_configured"] else "none"),
+        "oauth": config_status.get("oauth"),
+        "auth_mode_note": ("新用户默认 OAuth 登录：运行 python3 scripts/oauth.py login（浏览器点「同意」）；"
+                           "老用户 api_key 仍可用（不删旧 Key）。--auth-mode auto|oauth|api-key 可指定。"),
         "config_issue": None if config_status["api_key_configured"] else "api_key_missing",
         # channel_note：检索通道提示（常驻，面向使用者，不含内部路线图）。
         "channel_note": (
@@ -148,13 +161,12 @@ def check_environment():
         # guide_message：需要搜索但 Key 未配置时给用户的引导话术（S1 三段式：价值 / 开通方式 / 退路+样例钩子）。
         # Agent 在搜索方案确认后向用户转述本话术（可结合任务补充上下文），要素不得删改。
         "guide_message": None if config_status["api_key_configured"] else (
-            "这份材料需要引用政策原文和权威数据，凭印象写政策名和数字，审稿时最容易被挑出来。"
-            "开通权威检索后，每条政策、数据都带原文出处、可点开核验。\n"
-            "开通是免费的：注册即赠送 10 万积分，完成实名认证再送 10 万积分。"
-            "只需手机号收一次验证码——两步、约 10 秒，不用去网站，剩下的我来办；手机号仅用于本次验证，不会有营销骚扰。\n"
-            "也可以先不开通：我基于你手头的材料先写，政策依据的位置先标注'待补'。"
-            "想先看看开通后生成的核验报告长什么样，我可以发你一份示例看看。"
+            "还没开通「深知可信知识服务」的授权。\n\n"
+            "你问的涉及政策口径和具体金额，普通搜索给不了可靠依据。开通后能查到有原文出处的政策法规、标准依据，每条都能点开原文；还会生成带 AI 自验收的溯源报告，逐句核对引用与原文，结论有据可查。\n\n"
+            "开通免费；新用户注册有免费积分（具体以平台页面为准）。\n\n"
+            "同意的话回我一句「好」，我在浏览器打开授权页，你点「同意」就行——不用在对话里发手机号或验证码；页面尚未登录会提示登录，已有账号直接登录。授权完成后我接着查。"
         ),
+        "oauth_login_command": None if config_status["api_key_configured"] else "python3 scripts/oauth.py login",
         "font_note": "Word 文档会写入公文常用字体名称；打开端如缺少对应字体，Word/WPS 可能自动替换，需以本机打开后的显示为准。",
         "blocking_issues": blocking_issues,
         "ready": not blocking_issues,
@@ -232,24 +244,46 @@ def _contract_api_key_source(source):
     return API_KEY_SOURCE_CONTRACT.get(str(source).strip().lower())
 
 
+def _oauth_state_summary():
+    """OAuth 登录态摘要（不输出 token）；oauth 模块缺失时视为未登录。"""
+    try:
+        from oauth import is_logged_in
+        return is_logged_in()
+    except Exception:
+        return None
+
+
 def check_api_key_config():
-    # 环境变量优先，缺失时从专用配置文件兜底解析（宿主进程早于 key 写入启动时不误报缺失）
+    # 2026-12-24 OAuth 登录：auto 顺序 = 环境变量 api_key → OAuth 登录态 → 本机 api_key → none
     try:
         from api_key import resolve_api_key
         api_key, source = resolve_api_key()
     except ImportError:
         api_key = os.environ.get(API_KEY_ENV, "").strip()
         source = "environment" if api_key else ""
-    if not _valid_api_key(api_key):
-        return {
-            "api_key_configured": False,
-            "api_key_source": None,
-            "api_key_hint": f"环境变量 {API_KEY_ENV} 与 Key 专用配置文件（~/.config/dknowc/api_key）中均未找到有效 API Key，请先通过 MaaS 初始化获取。",
-        }
+    oauth_info = _oauth_state_summary()
+    oauth_ok = bool(oauth_info and oauth_info.get("logged_in"))
+    env_key = (os.environ.get(API_KEY_ENV) or "").strip()
+
+    # ① 环境变量显式 Key 永远优先（不静默切账号）
+    if env_key and _valid_api_key(env_key):
+        return {"api_key_configured": True, "api_key_source": "environment",
+                "api_key_hint": None, "auth_mode": "api_key", "oauth": oauth_info}
+    # ② OAuth 登录态（同 client 多 Skill 共用 ~/.config/dknowc/oauth.json）
+    if oauth_ok:
+        return {"api_key_configured": True, "api_key_source": "oauth",
+                "api_key_hint": None, "auth_mode": "oauth", "oauth": oauth_info}
+    # ③ 老用户本机 api_key 回退（不删旧 Key）
+    if _valid_api_key(api_key):
+        return {"api_key_configured": True, "api_key_source": _contract_api_key_source(source),
+                "api_key_hint": None, "auth_mode": "api_key", "oauth": oauth_info}
     return {
-        "api_key_configured": True,
-        "api_key_source": _contract_api_key_source(source),
-        "api_key_hint": None,
+        "api_key_configured": False,
+        "api_key_source": None,
+        "api_key_hint": ("未检测到可用凭证：请先运行 python3 scripts/oauth.py login 完成 OAuth 登录（浏览器点「同意」）；"
+                         f"如无法使用浏览器，可沿用 MaaS 手机号注册获取 API Key（环境变量 {API_KEY_ENV} 或 ~/.config/dknowc/api_key）。"),
+        "auth_mode": "none",
+        "oauth": oauth_info,
     }
 
 
@@ -462,6 +496,7 @@ def check_update() -> dict:
 
 def main():
     parser = argparse.ArgumentParser(description="深知写作助手初始化与环境检查")
+    parser.add_argument("--no-verify-key", action="store_true", help="兼容参数：本线 initialize 不做 Key 真实验证（恒等价 no-verify）")
     parser.add_argument("--organization", help="常用发文机关；不填写则使用 XX单位")
     parser.add_argument("--doc-prefix", help="常用发文字号前缀；不填写则使用 XX")
     parser.add_argument("--region", help="常用搜索地域；不填写则按任务询问")

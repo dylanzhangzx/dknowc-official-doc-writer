@@ -695,7 +695,12 @@ def main() -> int:
         # 未执行检索的写作任务不做此项校验；执行过检索却缺 recalled 才是错误
         searched = bool(trace.get("检索记录") or trace.get("search_summary") or trace.get("检索通道"))
         if searched:
-            errors.append("recalled_materials 为空——执行过搜索的任务必须包含全部未引用召回材料")
+            # 单篇全引用（召回 1 篇、采用 1 篇）：全部召回材料都已进 materials，未引用集合天然为空。
+            # 仅在「存在未被采用/未被引用的召回材料」时，recalled 为空才算缺失。
+            n_articles = len(merged.get("articles") or [])
+            all_used = bool(n_articles) and len(materials) >= n_articles
+            if not all_used:
+                errors.append("recalled_materials 为空——执行过搜索的任务必须包含全部未引用召回材料")
 
     # ③ 角标对应
     errors.extend(check_citations(trace.get("document_content") or "", materials))
@@ -721,7 +726,12 @@ def main() -> int:
     # 研究型文种分析深度与数据密度的来源，曾因只写在散文段而整层被跳过
     # （无层 2509 字 vs 有层 9045 字）——此处在渲染前强制拦截。
     doc_type = str(trace.get("doc_type") or "")
-    if any(k in doc_type for k in ("调研报告", "研究报告", "政策研究", "产业研究", "工作总结", "汇报材料")):
+    # 2026-12-24 反馈：doc_type 是 Agent 自填字段，可被改掉绕过门禁 → 同时看 title / 正文首行
+    _title = str(trace.get("title") or "")
+    _content = trace.get("document_content") or ""
+    _head = _content.strip().splitlines()[0][:120] if isinstance(_content, str) and _content.strip() else ""
+    _genre_hay = " ".join([doc_type, _title, _head])
+    if any(k in _genre_hay for k in ("调研报告", "研究报告", "政策研究", "产业研究", "工作总结", "汇报材料")):
         input_dir = Path(args.trace_json).expanduser().resolve().parent
         notes = [p for p in input_dir.glob("*研究资料*.md")
                  if p.is_file() and p.stat().st_size > 500]

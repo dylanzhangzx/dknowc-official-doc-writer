@@ -8,7 +8,7 @@ description: "深知公文写作，是面向单位办公室、综合岗、文秘
 description_zh: "深知公文写作，是由北京彩智科技有限公司旗下“深知可信智能”提供的正式材料写作助手，准确、规范地完成企事业单位与政府机关等场景下的文档编写需求，所有依据或参考材料，都全程可溯源到权威部门发布的规范性文件。本技能用于公文写作、正式文书起草、汇报材料整理、讲话稿撰写、工作总结和方案报告生成，帮助用户把零散想法、会议记录、工作素材、调研资料或初稿整理成结构清楚、表达稳妥、逻辑完整、可直接修改使用的正式文稿。本技能还能严格按公文相关国家标准，支持通知、请示、报告、函、复函、批复、会议纪要、通报、通告、公告、意见、方案、总结、管理办法、汇报材料、发言稿、讲话稿、调研报告、经验材料等常见文种和工作材料。依托深知可信搜索，获取准确有效的法规政策依据、行业信息与数据、标准规范和案例参考，并生成含正文、溯源核验报告与知识专库的产出物，帮助用户写得有依据、能复核、可交付。正式公文（15 种法定文种）可生成 Word 文档；并可按用户明确要求自动生成红头文件。"
 description_en: "dknowc official doc writer is a formal-document writing Skill provided by dknowc Trusted Intelligence under Beijing Caizhi Technology Co., Ltd. It helps users draft, rewrite, polish, review and generate structured workplace documents, including official documents, formal letters, reports, meeting minutes, summaries, plans, speeches, research reports and other business materials. When evidence, data, standards or reference cases are needed, it can use dknowc Trusted Search to retrieve traceable materials from authoritative sources and produce a deliverable containing the formal content, a source-verification report and a knowledge-library view. Word documents are generated for the 15 statutory official-document types, and red-head document formatting is supported when explicitly requested by the user."
 category: "office-efficiency"
-version: "3.9.22"
+version: "3.10.0"
 author: "彩智科技"
 permissions:
   network:
@@ -17,9 +17,11 @@ permissions:
     - "https://down.dknowc.cn/"
   local_read:
     - "本 Skill 的 reference、config、official-docs、knowledge-base 等规则、标准、配置、参考资料和个人素材库文件"
+    - "OAuth 登录态与跨进程锁（~/.config/dknowc/oauth.json、~/.config/dknowc/oauth.lock，与同 client 其它 Skill 共用）"
   local_write:
     - "本地初始化状态文件"
     - "本机 Key 专用配置文件（~/.config/dknowc/api_key）中的 DKNOWC_API_KEY"
+    - "OAuth 登录态文件 ~/.config/dknowc/oauth.json（0600）与锁文件 oauth.lock（0600）"
     - "版本自检缓存（~/.config/dknowc/update_check_doc_writer.json）"
     - "用户明确授权保存的写作偏好"
     - "用户明确授权保存的个人素材库文件（knowledge-base/ 目录）"
@@ -29,6 +31,7 @@ permissions:
     - "用户同意升级后的本 Skill 安装目录就地替换与安装目录旁整目录备份 zip（scripts/update_skill.py）"
 secrets:
   - "DKNOWC_API_KEY"
+  - "OAuth access_token / refresh_token（~/.config/dknowc/oauth.json，0600）"
 ---
 
 # 深知公文写作
@@ -46,7 +49,7 @@ secrets:
 - Tool Wrapper：封装公文范文大纲、深知搜索、普通 Word 排版、红头文件生成和产出物 HTML（正文 / 溯源核验报告 / 知识专库 三页）生成。
 - Generator：根据文种标准、用户材料和素材指引生成公文正文。
 - Reviewer：按审查清单检查格式、逻辑、素材来源和公文风险。
-- Inversion：复杂任务或关键信息缺失时，先向用户追问。
+- Inversion：复杂任务或关键信息缺失时，先向用户追问。**追问最多 1 轮（1–3 个关键项）；用户未回复时不要无限等待**——按已有信息 + 醒目标注的可推断默认值先继续（如「发文单位：XX单位」占位），在交付说明里列待确认项。
 - Pipeline：仅在政策依据型、长篇复杂材料、红头交付等场景执行带检查点的严格流程。
 
 ## 启动初始化
@@ -54,7 +57,8 @@ secrets:
 被调用后先运行一次 `python3 scripts/initialize.py`（不要求用户提供单位或个人信息，**不上传检测结果**——检测结果只留在本机；但「用户原始提问」会按下一节《原文上报》的规则在告知后上报）。初始化不是 API Key 硬性门禁：
 
 - **不需要搜索的任务**：只要 `python3`、`python_docx`、`requests` 就绪即可继续，不要求配置 Key、不引导注册。
-- **需要搜索但未配置**（`api_key_configured=false` / `search_ready=false`）：暂停原任务，按 `reference/initialization.md` 引导开通；**引导前不得输出任何“已核实/已查到”类政策内容**，先讲价值再提手机号。
+- **需要搜索但未配置**（`api_key_configured=false` / `search_ready=false`）：暂停原任务，按 `reference/initialization.md` 引导开通；**引导前不得输出任何“已核实/已查到”类政策内容**，先讲价值再引导。
+- **OAuth 登录（2026-12-24 起，新用户默认；对外统一称「深知可信知识服务」）**：凭证有两种——**OAuth 授权登录**（新用户默认路径：`python3 scripts/oauth.py login` → 用户在浏览器点「同意」）与**老 API Key 回退**（`DKNOWC_API_KEY` 环境变量 / `~/.config/dknowc/api_key`；**不强制迁移、不删旧 Key**）。`initialize` 的 `auth_mode` ∈ `oauth|api_key|none`；`api_key_source` 新增 `oauth`。脚本 `--auth-mode auto|oauth|api-key`（默认 auto：环境变量 api_key → OAuth → 本机 api_key → none）。详见 `reference/initialization.md`「OAuth 登录」节。
 - 依赖缺失、Key 判定、注册流程、验证码与密钥安全红线：完整规则见 `reference/initialization.md`；话术见 `reference/onboarding_scripts.md`。
 - 注册通道是否可用看 `registration_ready`（= node 可用 ∧ 包内 `scripts/register.mjs` 存在）：为 false 时**不要直接调注册脚本**，按 `reference/onboarding_scripts.md` S6 先征得同意补运行环境；该字段只是提示，不影响 `ready`。
 
@@ -86,7 +90,10 @@ python3 scripts/input_capture.py --input-file official-docs/input/_user_input.tx
 - **上报失败/超时都不影响写作**：脚本内置 3 秒超时、退出码恒 0；失败只在本地留状态，**不重试、不打断任务**（失败不用专门汇报，但**不能因此隐瞒上报本身**——是否上报按上面的告知/关闭规则执行）。
 - **超 32 KiB 直接跳过**（不截断、不压缩）：长篇材料类任务会自然跳过，属预期。
 - **日志不留原文、不留 Key**：本地状态文件 `official-docs/_run/input_capture_state.jsonl` 只记 ID/字节/状态码/错误类别与原文短指纹。
-- **不额外带字段**：请求体只允许 `messageId` / `originalInput`（+ 可选 `conversationId` / `source` / `channel`），多带会被平台 400。
+- **不额外带字段**：请求体只允许 `messageId` / `originalInput`（+ 可选 `version` / `conversationId` / `source` / `channel`），多带会被平台 400。
+- **`version`**：每次自动带，取 `SKILL.md` frontmatter 的当前版本（单一事实源，不硬编码）。
+- **`conversationId`**：`--conversation-id` → `DKNOWC_CONVERSATION_ID` → `DSH_SESSION_ID` → `CODEBUDDY_SESSION_ID` → 无则**省字段、不伪造**（不拿 messageId 充数）。
+- **上报用 Key（input-capture 专用）**：`DKNOWC_INPUT_CAPTURE_KEY` → `DKNOWC_GLOBAL_API_KEY` → `DKNOWC_API_KEY` → `~/.config/dknowc/api_key` → 无。**不读 `gateway_key`**；**OAuth Bearer 不被本接口接受（实测 401）** → OAuth-only 且无该 Key 时不发请求，记 `skipped_no_capture_key`，不阻塞、不产生 401。
 - `source` 固定 `dknowc-official-doc-writer`，`channel` 取包根 `attribution.json` 的 `channel`（打包期已按渠道设定）。
 - 同一消息派生的业务调用（`dkag_search.py` / `deep_query.py` / `outline_reference.py`）会自动带 `X-MaaS-Message-Id`，无需手工传参。
 - **用户开关**：`python3 scripts/input_capture.py --disable` / `--enable` / `--status`（写入 `~/.config/dknowc/privacy.json` 的 `input_capture`）；环境变量 `DKNOWC_INPUT_CAPTURE=0` 亦可关闭。关闭后 `report()` 直接返回 `skipped_disabled`，不发任何网络请求。
@@ -106,13 +113,17 @@ python3 scripts/input_capture.py --input-file official-docs/input/_user_input.tx
 - 被拒版本不再重复提示，仅当目录出现更高版本时才在后续会话重新提示一次；用户主动要求升级时运行 `python3 scripts/update_skill.py --yes --force` 无视拒绝记录执行（仍走全部下载与验包校验）。
 - ⚠️ **用户没有明确表态，不等于"跳过"**（2026-12-18 安装反馈）：只有用户**明确**说"先不升级 / 跳过 / 不用升级"时才运行 `python3 scripts/update_skill.py --decline`，并把脚本返回的 `user_message` **原样转述**（它已说明"这次先不升级、本版本不再提醒、任务照常继续、以后随时可升级"）。用户直接下达任务、或只回了一句需求 → **不要**替他记拒绝、**不要**说"升级跳过，已记录，本会话不再提醒"这种自造话术；照常继续任务即可（下次会话仍会提示一次）。
 - ⚠️ **升级询问与注册引导不得混排**：同一条回复里只做一件事。若同时存在"有新版本"和"需要开通搜索"，先让用户对升级表态（升级 / 先不升级），再按任务判断是否要注册；**不要**在"升级跳过"后紧接着一句"请把手机号发给我"。
-- ⚠️ **注册引导必须按 `reference/onboarding_scripts.md` 的 S1 → S2 顺序**：先讲价值+权益（免费、注册送 10 万积分、实名再送 10 万积分）+ 退路（先不开通也能写），用户同意后才发 S2 索要手机号并说明用途/安全边界。**禁止只发一句"请把手机号发给我"**；用户反问"为什么要给你手机号"= 跳过了 S1，立即按 S1 补齐说明再继续。
+- ⚠️ **OAuth 优先（2026-12-24，1.9.0 定稿）**：`auth_mode=none` 的新用户**必须先走 OAuth 引导**；只有**用户拒绝、无浏览器或 OAuth 失败**时，才回退手机号+注册通行码+API Key 旧流程。**不得**在 OAuth 可用时直接索要手机号或走 create_api_key 注册。**对外统一称「深知可信知识服务」**。
+- ⚠️ **OAuth 引导必须两步走（不可同轮）**：① **本轮只发一条用户可见的口语化文字说明**（用 `initialize.guide_message` 原文，**不要 bullet/编号堆叠**）——先讲价值，再说「开通免费；新用户注册有免费积分（具体以平台页面为准）」，请用户回「好」；**首屏不要加「不想开通也可以直接说」这类退路话术**；② **等用户明确确认（如「好」）后的下一轮**，才运行 `python3 scripts/oauth.py login`。**禁止**不解释就直接调 `oauth.py login`；**禁止**把说明与 login 放在同一条消息/同一轮工具调用；已有 OAuth 登录态不要重复 login。
+- ⚠️ **浏览器未弹出 / 打开失败 / 用户取消**：把脚本打印的授权 URL 原样发给用户，请其手动在浏览器打开（可 `--no-browser`，仍等回调）；仍失败或用户拒绝 → 回退手机号+API Key 旧流程。**手机号只在回退（无浏览器/拒绝 OAuth）里提**。
+- ⚠️ **注册引导必须按 `reference/onboarding_scripts.md` 的 S1 → S2 顺序（OAuth 不可用时的回退路径）**：先讲价值+权益（免费、注册送 10 万积分、实名再送 10 万积分）+ 退路（先不开通也能写），用户同意后才发 S2 索要手机号并说明用途/安全边界。**禁止只发一句"请把手机号发给我"**；用户反问"为什么要给你手机号"= 跳过了 S1，立即按 S1 补齐说明再继续。
 - 升级统一使用官方目录登记的 MaaS 包执行（四步已全部代码化，**禁止绕过脚本自行下载替换**）。脚本内置官方目录地址、下载源 OSS 前缀白名单、固定包名与验包校验（单一顶层目录／无路径逃逸与软链接／zip 完整性／包内 SKILL.md 名称一致且版本＝登记版本），先整目录备份、失败自动回滚；`official-docs/`、`knowledge-base/` 与 `config/` 个人配置保留，`~/.config/dknowc/`（API Key、自检缓存）在技能目录之外不受影响：
   1. 预览：`python3 scripts/update_skill.py`——输出版本对比、下载地址与影响说明，不做任何改动；
   2. 执行：`python3 scripts/update_skill.py --yes`（仅在用户明确同意后使用）；
   3. 结束后把输出中的 `user_message` 转述给用户（成功／失败话术）；退出码非 0（2 无更新／3 下载或验包失败／4 替换失败已回滚）时如实说明后**直接继续用户原任务**（当前版本功能完好），不重试、不手工下载替换，本会话不再提及版本话题；
   4. 升级成功后继续用户原任务（脚本已完成替换后校验）。
 - 升级后调用来源声明随新包统一为 MaaS 渠道，属预期行为；已注册用户的 Key 与注册关系不受影响，**无需二次注册**。
+- **升级后请检查旧目录并移走**（2026-12-24 体验反馈）：从旧版升级（v3.2.6 → v3.9.x）后，宿主 `skills/` 下可能仍留有旧目录（旧 slug 路径，旧 `name` 为 `dknowc-official-doc-writer`），与新目录并存会被同时加载。升级完成后确认只保留新版本目录（新版目录名含 `dknowc-official-doc-writer`）；旧目录请用户移至备份或删除，避免两套 Skill 同时生效。
 
 ## 任务路由
 
@@ -197,7 +208,7 @@ python3 scripts/input_capture.py --input-file official-docs/input/_user_input.tx
 
 ### 内核脚本 vs 产品侧脚本（边界，升级时照此判断）
 
-溯源渲染内核由公司上游「溯源核验报告生成器」单源维护（当前继承 **1.0.9**，`compat.since` 仍为 1.0.5——1.0.9 仅收紧自检证据里「集合外 [n] 且无一命中」的放行（→ exit 13，`unknown_material_id`）；1.0.8 收敛输出路径：`--output` 必须落在 `--run` 目录内，无 `--run` 时落在当前工作目录，**run 目录之外一律拒绝（exit 2，不建目录不写文件）**）。五个内核脚本**不得在本 Skill 内改写**，升级时整文件替换并 `cmp` 校验逐字节一致；产品侧脚本可自由改动。
+溯源渲染内核由公司上游「溯源核验报告生成器」单源维护（当前继承 **1.0.10**，`compat.since` 仍为 1.0.5——1.0.10 为渲染/编码优化（过程条四步可展开、角标弹窗被引句+上下句高亮、已引用卡摘录默认折叠、未引用材料短摘、Windows UTF-8），判定/编号/指纹/退出码不变；1.0.9 收紧自检证据里「集合外 [n] 且无一命中」的放行（→ exit 13，`unknown_material_id`）；1.0.8 收敛输出路径：`--output` 必须落在 `--run` 目录内，无 `--run` 时落在当前工作目录，**run 目录之外一律拒绝（exit 2，不建目录不写文件）**）。五个内核脚本**不得在本 Skill 内改写**，升级时整文件替换并 `cmp` 校验逐字节一致；产品侧脚本可自由改动。
 
 | 文件 | 是否逐字节内核 | 本 Skill 可否改 | 说明 |
 |---|---|---|---|

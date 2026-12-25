@@ -7,6 +7,14 @@ DKAG 素材召回接口脚本
 （V2 接口；不保留 V1 代码路径）
 """
 
+import sys as _sys
+
+if hasattr(_sys.stdout, "reconfigure"):
+    _sys.stdout.reconfigure(encoding="utf-8")
+    if hasattr(_sys.stderr, "reconfigure"):
+        _sys.stderr.reconfigure(encoding="utf-8")
+
+
 import argparse
 import html
 import json
@@ -420,6 +428,7 @@ def dkag_search(
     time: Optional[str] = None,
     purpose: Optional[str] = None,
     api_key: Optional[str] = None,
+    auth_mode: Optional[str] = None,
     config_path: Optional[Path] = None,
     clean: bool = False,
     policy: bool = False,
@@ -479,10 +488,23 @@ def dkag_search(
             "min_length": MIN_QUERY_LENGTH
         }
 
-    # 获取 API Key。搜索接口地址固定为 DEFAULT_BASE_URL。
+    # 获取凭证（2026-12-24 OAuth）：auto → env api_key → OAuth → 本机 api_key → none
+    _auth_mode_used = "api_key"
     if not api_key:
-        config = load_config(config_path)
-        api_key = config["api_key"]
+        try:
+            from auth import resolve_auth
+            _res = resolve_auth(auth_mode)
+        except ImportError:
+            _res = None
+        if _res is not None:
+            if _res.mode == "none":
+                raise ValueError("没有可用凭证：请先运行 python3 scripts/oauth.py login 完成 OAuth 登录"
+                                 "（或配置环境变量 DKNOWC_API_KEY）。")
+            api_key = _res.token
+            _auth_mode_used = _res.mode
+        else:
+            config = load_config(config_path)
+            api_key = config["api_key"]
 
     normalized_time = normalize_time_filter(time)
     try:
@@ -536,10 +558,11 @@ def dkag_search(
             payload["dataAuthority"] = True
 
     # 构建请求头
-    headers = {
-        "Content-Type": "application/json",
-        "api-key": api_key
-    }
+    headers = {"Content-Type": "application/json"}
+    if _auth_mode_used == "oauth":
+        headers["Authorization"] = f"Bearer {api_key}"
+    else:
+        headers["api-key"] = api_key
     # 来源声明（X-Dknowc-Attribution，仅统计用、不参与鉴权）：
     # 读包根 attribution.json + SKILL.md 的 version；读取失败不加头、不阻断请求。
     try:
@@ -680,6 +703,7 @@ def main():
     )
     parser.add_argument("--purpose", help="搜索方案中的搜索目的，用于知识专库链接外显文字（内部字段，不向用户展示）")
     parser.add_argument("--api-key", help=f"API 密钥（可选，默认从环境变量 {API_KEY_ENV} 读取）")
+    parser.add_argument("--auth-mode", choices=("auto", "oauth", "api-key"), default=None, help="鉴权模式：auto 默认（OAuth 优先，旧 api_key 回退）｜oauth 仅 OAuth｜api-key 仅 API Key")
     parser.add_argument("--json", action="store_true", help="以 JSON 格式输出")
     parser.add_argument("--clean", action="store_true", help="对返回结果进行数据清洗（去除HTML转义、网页干扰词等）")
     parser.add_argument("--no-policy", dest="policy", action="store_false",
@@ -739,6 +763,7 @@ def main():
             time=args.time,
             purpose=args.purpose,
             api_key=args.api_key,
+            auth_mode=args.auth_mode,
             clean=args.clean,
             policy=args.policy,
             full=args.full,

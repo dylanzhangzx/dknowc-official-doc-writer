@@ -8,6 +8,14 @@
 **本接口是唯一深搜通道**：更老的 `deep-query/v3` 已不再作为可选/回退通道（材料质量更差，2026-12-14 决定移除）。
 """
 
+import sys as _sys
+
+if hasattr(_sys.stdout, "reconfigure"):
+    _sys.stdout.reconfigure(encoding="utf-8")
+    if hasattr(_sys.stderr, "reconfigure"):
+        _sys.stderr.reconfigure(encoding="utf-8")
+
+
 import argparse
 import json
 import os
@@ -235,11 +243,14 @@ def _build_v2_payload(args: argparse.Namespace) -> Dict[str, Any]:
     return payload
 
 
-def _post(url: str, api_key: str, payload: Dict[str, Any], timeout: int) -> Dict[str, Any]:
+def _post(url: str, api_key: str, payload: Dict[str, Any], timeout: int, auth_mode: str = "api_key") -> Dict[str, Any]:
     """非流式 POST：一次性读取完整 JSON 响应体。"""
     data = json.dumps(payload, ensure_ascii=False).encode("utf-8")
     req = urllib.request.Request(url, data=data, method="POST")
-    req.add_header("api-key", api_key)
+    if auth_mode == "oauth":
+        req.add_header("Authorization", f"Bearer {api_key}")
+    else:
+        req.add_header("api-key", api_key)
     req.add_header("Content-Type", "application/json")
     # 来源声明（X-Dknowc-Attribution，仅统计用、不参与鉴权）：
     # 读包根 attribution.json + SKILL.md 的 version；读取失败不加头、不阻断请求。
@@ -421,6 +432,8 @@ def main() -> None:
     parser.add_argument("--output", "-o", help="深度搜索结果 JSON 文件名，写入 official-docs/search-results/（配合 --json-only 使用）")
     parser.add_argument("--show-materials", type=int, default=5, help="摘要中展示前 N 篇材料")
     parser.add_argument("--timeout", type=int, default=600, help="请求超时秒数（默认 600，对齐服务端深度搜索 10 分钟上限；部分链路可能需 3–10 分钟，客户端过短会在服务端仍在计算时误判超时并触发重试）")
+    parser.add_argument("--auth-mode", choices=("auto", "oauth", "api-key"), default=None,
+                        help="鉴权模式：auto 默认（OAuth 优先，旧 api_key 回退）｜oauth 仅 OAuth｜api-key 仅 API Key")
     args = parser.parse_args()
 
     endpoint = _pick(
@@ -429,19 +442,25 @@ def main() -> None:
         os.environ.get("DKNOWC_DEEP_QUERY_ENDPOINT"),
         V2_ENDPOINT,
     )
-    api_key = _pick(
-        os.environ.get("DKNOWC_API_KEY"),
-    )
-    if not api_key:
-        # 宿主进程读不到 shell 环境变量时，从本机专用配置文件兜底解析已持久化的 Key
-        try:
-            from api_key import resolve_api_key
-            api_key, _source = resolve_api_key()
-        except ImportError:
-            pass
-    if not api_key:
-        print("错误：缺少 api_key，请配置环境变量 DKNOWC_API_KEY。", file=sys.stderr)
-        sys.exit(2)
+    # 统一鉴权（2026-12-24 OAuth）：auto → 环境变量 api_key → OAuth 登录态 → 本机 api_key → none
+    try:
+        from auth import resolve_auth
+    except ImportError:
+        resolve_auth = None
+    auth_result = resolve_auth(args.auth_mode) if resolve_auth else None
+    if auth_result is not None:
+        if auth_result.mode == "none":
+            print("错误：没有可用凭证。请先运行 python3 scripts/oauth.py login 完成 OAuth 登录"
+                  "（或配置环境变量 DKNOWC_API_KEY）。", file=sys.stderr)
+            sys.exit(2)
+        api_key = auth_result.token
+        _auth_mode_used = auth_result.mode
+    else:
+        api_key = _pick(os.environ.get("DKNOWC_API_KEY"))
+        _auth_mode_used = "api_key"
+        if not api_key:
+            print("错误：缺少 api_key，请配置环境变量 DKNOWC_API_KEY。", file=sys.stderr)
+            sys.exit(2)
 
     try:
         payload = _build_payload(args)
@@ -455,7 +474,7 @@ def main() -> None:
     if args.dry_run:
         return
 
-    body = _post(endpoint, api_key, payload, args.timeout)
+    body = _post(endpoint, api_key, payload, args.timeout, auth_mode=_auth_mode_used)
 
     if args.json_only:
         raw_json = json.dumps(body, ensure_ascii=False, indent=2)

@@ -1,6 +1,14 @@
 #!/usr/bin/env python3
 """调用公文范文大纲接口，生成写作结构参考。"""
 
+import sys as _sys
+
+if hasattr(_sys.stdout, "reconfigure"):
+    _sys.stdout.reconfigure(encoding="utf-8")
+    if hasattr(_sys.stderr, "reconfigure"):
+        _sys.stderr.reconfigure(encoding="utf-8")
+
+
 import argparse
 import json
 import os
@@ -85,12 +93,13 @@ def validate_query(query: str) -> str:
     return value
 
 
-def call_outline_api(query: str, api_key: str, timeout: int) -> tuple[int, dict | str, float]:
+def call_outline_api(query: str, api_key: str, timeout: int, auth_mode: str = "api_key") -> tuple[int, dict | str, float]:
     start = time.time()
-    _headers = {
-        "api-key": api_key,
-        "Content-Type": "application/json",
-    }
+    _headers = {"Content-Type": "application/json"}
+    if auth_mode == "oauth":
+        _headers["Authorization"] = f"Bearer {api_key}"
+    else:
+        _headers["api-key"] = api_key
     # 来源声明（X-Dknowc-Attribution，仅统计用、不参与鉴权）：
     # 读包根 attribution.json + SKILL.md 的 version；读取失败不加头、不阻断请求。
     try:
@@ -165,13 +174,28 @@ def main():
     parser.add_argument("query", help="用户写作需求，包含文种、主题、用途和写作重点")
     parser.add_argument("--output", help="输出 JSON 文件名或 official-docs/outline-results/ 下的路径")
     parser.add_argument("--timeout", type=int, default=DEFAULT_TIMEOUT, help="请求超时时间，默认 180 秒")
+    parser.add_argument("--auth-mode", choices=("auto", "oauth", "api-key"), default=None,
+                        help="鉴权模式：auto 默认（OAuth 优先，旧 api_key 回退）｜oauth 仅 OAuth｜api-key 仅 API Key")
     args = parser.parse_args()
 
     try:
         query = validate_query(args.query)
-        api_key = load_api_key()
+        _auth_mode_used = "api_key"
+        try:
+            from auth import resolve_auth
+            _res = resolve_auth(args.auth_mode)
+        except ImportError:
+            _res = None
+        if _res is not None:
+            if _res.mode == "none":
+                raise ValueError("没有可用凭证：请先运行 python3 scripts/oauth.py login 完成 OAuth 登录"
+                                 "（或配置环境变量 DKNOWC_API_KEY）")
+            api_key = _res.token
+            _auth_mode_used = _res.mode
+        else:
+            api_key = load_api_key()
         output_path = resolve_output_json(args.output, query)
-        status_code, body, elapsed = call_outline_api(query, api_key, args.timeout)
+        status_code, body, elapsed = call_outline_api(query, api_key, args.timeout, auth_mode=_auth_mode_used)
         result = build_output(query, status_code, body, elapsed)
 
         output_path.parent.mkdir(parents=True, exist_ok=True)
