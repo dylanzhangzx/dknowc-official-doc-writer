@@ -63,6 +63,32 @@ VALID_SEARCH_TYPES = {"policy", "affair", "govSite", "qa", "private"}
 VALID_SEARCH_CHANNELS = {"govSearch", "webSearch", "wxSearch"}
 
 
+class AuthRequiredError(ValueError):
+    """没有可用凭证（OAuth 未登录 / 未配置 API Key）。"""
+
+
+def auth_hint(auth_mode: Optional[str]) -> str:
+    """按鉴权模式给下一步提示：oauth 不再误导用户去配 API Key。"""
+    mode = (auth_mode or os.environ.get("DKNOWC_AUTH_MODE") or "auto").strip().lower()
+    if mode == "oauth":
+        return "请先运行 python3 scripts/oauth.py login 完成 OAuth 登录，完成后再重新执行搜索。"
+    if mode in ("api-key", "api_key", "apikey"):
+        return f"请先配置环境变量 {API_KEY_ENV}，完成后再重新执行搜索。"
+    return ("请先运行 python3 scripts/oauth.py login 完成 OAuth 登录"
+            f"（或配置环境变量 {API_KEY_ENV}），完成后再重新执行搜索。")
+
+
+def auth_required_message(auth_mode: Optional[str]) -> str:
+    """无可用凭证时的 message，与 auth_hint 的鉴权模式口径保持一致。"""
+    mode = (auth_mode or os.environ.get("DKNOWC_AUTH_MODE") or "auto").strip().lower()
+    if mode == "oauth":
+        return "没有可用凭证：请先运行 python3 scripts/oauth.py login 完成 OAuth 登录。"
+    if mode in ("api-key", "api_key", "apikey"):
+        return f"没有可用凭证：请配置环境变量 {API_KEY_ENV}。"
+    return ("没有可用凭证：请先运行 python3 scripts/oauth.py login 完成 OAuth 登录"
+            f"（或配置环境变量 {API_KEY_ENV}）。")
+
+
 def normalize_time_filter(time: Optional[str]) -> Optional[str]:
     """
     接口的 eff_time 对横杠式时间范围较敏感。
@@ -220,13 +246,13 @@ def detect_quota_exhausted(status_code=None, errmsg=None, biz_status=None):
 def user_message_for_error(status_code=None, quota_exhausted=False):
     """按错误类型返回给用户的固定话术（本地模板，Agent 按原文告知用户，不要改写）。"""
     if quota_exhausted:
-        return (f"检索调不动，很可能是积分用完了：到 {MAAS_PLATFORM_URL} 看一下积分，"
-                "完成实名认证可以再领 10 万积分。")
+        return (f"检索调不动，很可能是积分用完了：到 {MAAS_PLATFORM_URL} 查看积分与权益说明"
+                "（具体以平台页面为准）。")
     if status_code == 401:
-        return "访问密钥校验没通过（密钥可能已失效），我重新获取一下密钥；还不行的话需要重新验证手机号。"
+        return "访问密钥校验没通过（凭证可能已失效）。请重新运行 python3 scripts/oauth.py login 完成 OAuth 授权；如仍失败，先用已有材料写，政策依据处标'待补'。"
     if status_code == 403:
-        return (f"当前密钥没有检索权限（可能类型不符或已变更）。到 {MAAS_PLATFORM_URL} 查看密钥权限，"
-                "或重新验证手机号获取新密钥。")
+        return (f"当前凭证没有检索权限（可能类型不符或已变更）。请重新运行 python3 scripts/oauth.py login 完成 OAuth 授权，"
+                f"或到 {MAAS_PLATFORM_URL} 查看权限。")
     if status_code == 500:
         return "检索服务暂时异常，我稍后再试；持续异常的话先用已有材料写，政策依据处标'待补'，不影响交付。"
     return "检索暂时没连上（网络波动），稍等我再试一次；持续失败的话先用已有材料写，政策依据处标'待补'。"
@@ -498,8 +524,7 @@ def dkag_search(
             _res = None
         if _res is not None:
             if _res.mode == "none":
-                raise ValueError("没有可用凭证：请先运行 python3 scripts/oauth.py login 完成 OAuth 登录"
-                                 "（或配置环境变量 DKNOWC_API_KEY）。")
+                raise AuthRequiredError(auth_required_message(auth_mode))
             api_key = _res.token
             _auth_mode_used = _res.mode
         else:
@@ -756,6 +781,7 @@ def main():
         raise SystemExit(2)
 
     # 调用搜索。配置缺失、API Key 缺失等启动阶段异常也输出为结构化 JSON，便于 Agent 稳定转述配置引导。
+    exit_code = 0
     try:
         result = dkag_search(
             query=args.query,
@@ -774,12 +800,24 @@ def main():
             filter_para=args.filter_para,
             query_top_area=args.top_area,
         )
+    except AuthRequiredError as exc:
+        result = {
+            "error": True,
+            "message": str(exc),
+            "config_help_url": CONFIG_HELP_URL,
+            "hint": auth_hint(args.auth_mode),
+        }
+        # 未取得凭证属可判定的失败：与 deep_query.py / 可信搜索一致，用非零退出码（2），
+        # 避免宿主按「退出码 0」误判成功继续走交付。
+        exit_code = 2
     except Exception as exc:
         result = {
             "error": True,
             "message": str(exc),
             "config_help_url": CONFIG_HELP_URL,
-            "hint": f"请先配置环境变量 {API_KEY_ENV}，完成后再重新执行搜索。"
+            # 仅「无可用凭证」才引导登录/配置 Key；网络、参数、服务端等异常给中性提示，
+            # 避免任何错误都劝用户去登录。
+            "hint": "请根据 message 中的错误原因处理后重试；如为凭证问题，请检查鉴权配置（OAuth 登录或 API Key）。",
         }
 
     # 输出结果
@@ -791,6 +829,9 @@ def main():
         print(f"✓ 搜索结果已保存: {output_path}")
     else:
         print(output_json)
+
+    if exit_code:
+        raise SystemExit(exit_code)
 
 
 if __name__ == "__main__":

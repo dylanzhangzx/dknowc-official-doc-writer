@@ -5,7 +5,7 @@
 **环境与初始化**
 
 - Python 和 `python-docx`、`requests` 是基础前置：无法运行 `python3` 或初始化显示 `python_docx=false`、`requests=false` 时，暂停写作、搜索、Word、红头和溯源报告能力；初始化细节与 Key 按需原则见"启动初始化"节。
-- 依赖缺失且 `dependency_install_prompt_needed=true` 时（initialize 同时输出 `env_message`），按 `reference/onboarding_scripts.md` S6 说明——不出现组件名，就绪时不提环境话题；征得同意后 `python3 -m pip install python-docx requests`，装后重跑初始化确认 `ready=true`；不同意则 `--decline-dependency-install` 记录并不再询问。缺少 Python 或无权限安装时，提示切换到具备 Python 的运行环境。
+- 依赖缺失且 `dependency_install_prompt_needed=true` 时（initialize 同时输出 `env_message`），按 `reference/onboarding_scripts.md` 与 `initialize.install_hint` 说明——不出现组件名，就绪时不提环境话题；征得同意后按 initialize 的 `install_hint` 执行 `python3 -m pip install python-docx requests`（若报 PEP 668 `externally-managed-environment`，改用虚拟环境 `python3 -m venv ~/.dknowc-venv && ~/.dknowc-venv/bin/pip install python-docx requests`，随后用该虚拟环境解释器跑脚本），装后重跑初始化确认 `ready=true`；不同意则 `--decline-dependency-install` 记录并不再询问。缺少 Python 或无权限安装时，提示切换到具备 Python 的运行环境。
 - 字体不阻断、不检测、不引导安装；交付时提醒"打开端缺字体 Word/WPS 可能自动替换，以本机显示为准"。
 - 仅在用户明确同意时用 `--save` 写入 `config/user_profile.json`；不得主动索取与当前公文无关的信息。
 - 未配置发文机关、文号前缀或地域时仍可生成：用 `XX单位`、`XX〔年份〕XX号` 等醒目占位符，交付时提醒核对；不得根据示例、历史文档或搜索地域猜测用户单位，不得把具体客户名称作默认值。

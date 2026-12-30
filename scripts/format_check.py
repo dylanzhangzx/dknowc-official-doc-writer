@@ -67,7 +67,7 @@ DATE_ALT_RE = re.compile(
 DATE_RE = re.compile(r"^\s*(\d{0,4}|[〇零一二三四五六七八九]{2,4})\s*年\s*([\d〇零一二三四五六七八九十]{1,2})\s*月\s*([\d〇零一二三四五六七八九十]{1,2})\s*日\s*$")
 CONTACT_NOTE_RE = re.compile(r"^[（(]?\s*联系人\s*[:：]")
 PLACEHOLDER_RE = re.compile(r"×{2,}|X{2,}|x{2,}|〔待[^〕]*〕|【待[^】]*】|\bTODO\b")
-SIGN_ORG_TAIL = ("政府", "办公室", "办公厅", "委员会", "局", "街道", "办事处", "公司", "中心", "学校", "医院", "处", "科", "部", "厅", "院", "所", "站", "队", "社", "会", "单位")
+SIGN_ORG_TAIL = ("政府", "办公室", "办公厅", "委员会", "局", "街道", "办事处", "公司", "中心", "学校", "医院", "处", "科", "部", "厅", "院", "所", "站", "队", "社", "会", "单位", "组")
 CN_NUM = "一二三四五六七八九十"
 # 15 种法定公文（含复函/提醒函）关键字：只有法定公文才硬性要求成文日期与发文机关署名；
 # 发言/总结/方案等事务文书缺落款不判 error（GB/T 9704-2012 适用范围为党政机关公文）。
@@ -550,7 +550,9 @@ def check_title(st: Structure) -> list:
                            "标题排列应使用梯形或菱形。", " / ".join(tl)[:40]))
     for k, t in enumerate(tl):
         head = t[:2]
-        if t.startswith(("的", "和", "与", "及", "中", "上", "下")):
+        # 只按虚词/连词判：地名/专名首字「上」「中」「下」等不是虚词（如「上海…」），
+        # 否则标题回行必报无意义 WARN。
+        if t.startswith(("的", "和", "与", "及")):
             out.append(Finding("warn", "7.3.1", st.title_start + 1 + k, f"标题第 {k + 1} 行以虚词/连词「{head[0]}」开头",
                                "回行应词意完整，避免把「的/和/与/及」等置于行首。", t[:40]))
         if t.endswith(("的", "和", "与", "及")):
@@ -564,6 +566,37 @@ def _font_pt(metas, idx, default=16.0):
     meta = metas[idx] if metas and idx < len(metas) else {}
     pt = meta.get("size_pt")
     return float(pt) if pt else default
+
+
+def _after_attachment_block(lines, idx: int) -> bool:
+    """判断 idx（署名前的最后一个非空行）是否属于「附件说明」块。
+
+    附件说明可能是单行 `附件：1.培训议程`，也可能是多行清单：
+        `附件：1.培训议程`
+        `        2.会议议程`
+    后者最后一非空行是编号续行（`2.…`），不能只认紧邻的 `附件：` 行。
+    从 idx 向上跳过编号续行（中间允许空行）后，若遇到 `附件：` 首行即判 true。
+    """
+    j = idx
+    while j >= 0 and _is_blank(lines[j]):
+        j -= 1
+    if j < 0:
+        return False
+    if re.match(r"^附件\s*[:：]", lines[j].strip()):
+        return True
+    steps = 0
+    while j >= 0 and steps < 100:
+        if _is_blank(lines[j]):
+            j -= 1
+            continue
+        if not re.match(r"^\d+[\.．、]", lines[j].strip()):
+            break
+        j -= 1
+        steps += 1
+        # 跳过编号续行前的空行（附件清单内部通常无空行，容错）
+        while j >= 0 and _is_blank(lines[j]):
+            j -= 1
+    return j >= 0 and bool(re.match(r"^附件\s*[:：]", lines[j].strip()))
 
 
 def check_signature(st: Structure, metas=None, seal: str = "auto", has_image: bool = False) -> list:
@@ -610,8 +643,15 @@ def check_signature(st: Structure, metas=None, seal: str = "auto", has_image: bo
         blanks += 1
         k -= 1
     if mode == "no":
-        if blanks != 1:
-            out.append(Finding("error", "7.3.5.2", row, f"无章件署名行前空 {blanks} 行，应为 1 行",
+        # 排版器对「正文末尾附件说明 → 署名」固定空三行（见 output_guide「附件目录与落款之间空三行」），
+        # 无章件校验器若只认 1 行，带附件的无章件会自校验失败：
+        # 附件说明之后允许 1 行或 3 行。
+        # 识别「整个附件说明块」（附件：首行 + 编号续行，如 附件：1.… / 2.…），不能只看紧邻一行
+        _after_attachment = _after_attachment_block(st.lines, k)
+        _allowed = (1, 3) if _after_attachment else (1,)
+        if blanks not in _allowed:
+            _expect = "1 行（附件说明后可为 3 行）" if _after_attachment else "1 行"
+            out.append(Finding("error", "7.3.5.2", row, f"无章件署名行前空 {blanks} 行，应为 {_expect}",
                                "7.3.5.2：在正文（或附件说明）下空一行、右空二字编排发文机关署名。",
                                st.lines[st.signature_idx].strip()[:40]))
     else:

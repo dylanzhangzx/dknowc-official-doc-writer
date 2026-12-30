@@ -1,6 +1,6 @@
 # 深知公文写作
 
-这是深知公文写作的分发版本。功能与该 Skill 完整功能一致，但不内置深知搜索 API Key。API Key 只对需要深知搜索的任务（查政策依据、数据支撑、案例参考、最新政策情况）是前置条件；不涉及搜索的简单通知、改写润色、只生成 Word 等任务可直接使用，不要求配置 Key。需要搜索时，由 Agent 通过 MaaS 注册接口完成手机号注册、验证码确认和 API Key 获取（注册前需先通过平台下发的文字题校验，必要时由手机号持有人完成一次页面验证），并写入本机 Key 专用配置文件（`~/.config/dknowc/api_key`）。
+这是深知公文写作的分发版本。功能与该 Skill 完整功能一致，但不内置深知搜索 API Key。搜索凭证只对需要深知搜索的任务（查政策依据、数据支撑、案例参考、最新政策情况）是前置条件；不涉及搜索的简单通知、改写润色、只生成 Word 等任务可直接使用，不要求凭证。需要搜索时使用 **OAuth 授权登录**（`python3 scripts/oauth.py login`，用户在浏览器点「同意」）；本 Skill 只支持 OAuth 授权开通，不提供其他开通或凭据提交入口。老用户已有 API Key 仍可继续使用。
 
 ## 能力范围
 
@@ -24,86 +24,46 @@
 pip3 install python-docx requests
 ```
 
-`Python`、`python-docx`、`requests` 是运行本 Skill 的基础前置条件。初始化检查如显示 `ready=false`，应先完成缺失项处理，并重新检查通过后再继续执行搜索、写作、Word、红头或溯源核验报告 HTML 生成。有效 API Key 只对需要深知搜索的任务是前置条件；不涉及搜索的写作任务无需配置 Key。
-
-标准公文字体不随 Skill 分发，字体也不作为初始化阻断项。Word 文档会写入公文常用字体名称；如打开端缺少对应字体，Word/WPS 可能自动替换，需以本机打开后的显示为准。
-
-还需要 Node.js 18+ 用于调用 MaaS 注册接口：
+若执行上述命令时报 `error: externally-managed-environment`（PEP 668，macOS 自带 Python 与 Homebrew Python 常见），改用虚拟环境安装，再用该虚拟环境的解释器运行脚本：
 
 ```bash
-node --version
+python3 -m venv ~/.dknowc-venv
+~/.dknowc-venv/bin/pip install python-docx requests
+~/.dknowc-venv/bin/python scripts/initialize.py
 ```
+
+`Python`、`python-docx`、`requests` 是运行本 Skill 的基础前置条件。初始化检查如显示 `ready=false`，应先完成缺失项处理，并重新检查通过后再继续执行搜索、写作、Word、红头或溯源核验报告 HTML 生成。有效凭证（OAuth 授权或旧 API Key）只对需要深知搜索的任务是前置条件；不涉及搜索的写作任务无需配置凭证。
+
+标准公文字体不随 Skill 分发，字体也不作为初始化阻断项。Word 文档会写入公文常用字体名称；如打开端缺少对应字体，Word/WPS 可能自动替换，需以本机打开后的显示为准。
 
 ## 首次启动初始化
 
 调用本 Skill 后，Agent 应先运行 `python3 scripts/initialize.py` 检查 Python、`python-docx`、`requests` 等基础运行环境。只要 `ready=true` 即可开始写作。
 
-API Key 按需配置：
+凭证按需获取：
 
-- 不涉及搜索的任务（简单通知、改写润色、只生成 Word 等）：不要求配置 API Key，可直接使用。
-- 需要搜索的任务（查政策依据、数据支撑、案例参考、最新政策情况）：若初始化结果显示 `api_key_configured=false` 或 `search_ready=false`，按 `reference/onboarding_scripts.md` 固定话术引导用户完成注册获取 Key。注册成功后无需重启：脚本在进程环境变量缺失时自动从专用配置文件（`~/.config/dknowc/api_key`）读取 Key。
+- 不涉及搜索的任务（简单通知、改写润色、只生成 Word 等）：不要求凭证，可直接使用。
+- 需要搜索的任务（查政策依据、数据支撑、案例参考、最新政策情况）：实际需要检索且 `auth_mode=none` / `search_ready=false` 时，展示短授权卡并在**同一回合**运行 `python3 scripts/bootstrap.py --auto-login --json`，自动打开浏览器授权页；用户在授权页点「同意」即完成。仅咨询能力时只显示卡（`bootstrap.py --json`）不弹浏览器；取消/超时/拒绝后不反复自动弹，给重试入口/链接；不提供其他开通入口。
 
-## 需要搜索时，注册并配置深知搜索 API Key
+## 需要搜索时，完成「深知可信知识服务」OAuth 授权
 
-只有当前任务需要深知搜索（政策依据、数据支撑、案例参考，或查最新政策、最新情况）时，才需要配置 API Key（当前版本统一走脚本通道；MCP 通道暂未启用）。配置 API Key 后，深知公文写作可调用深知可信搜索，从权威文件库中检索政策依据、权威数据和典型案例，检索结果附原文来源，便于写作时引用和核验。不涉及搜索的写作任务无需配置 Key，可直接使用。引导与注册各环节的固定话术（含报错处理）见 `reference/onboarding_scripts.md`；向用户介绍搜索能力可参考 `reference/search_intro.md`，用户犹豫时可用 `reference/sample_search_result.md` 与 `reference/sample_trace_report.html` 展示效果（示例数据，仅供展示）。
+只有当前任务需要深知搜索（政策依据、数据支撑、案例参考，或查最新政策、最新情况）时，才需要完成授权（当前版本统一走脚本通道；MCP 通道暂未启用）。授权后，深知公文写作可调用深知可信搜索，从权威文件库中检索政策依据、权威数据和典型案例，检索结果附原文来源，便于写作时引用和核验。不涉及搜索的写作任务无需授权，可直接使用。引导话术见 `reference/onboarding_scripts.md`；向用户介绍搜索能力可参考 `reference/search_intro.md`。
 
-本版本默认使用：
+本 Skill 只支持 OAuth 授权登录（对外统一称「深知可信知识服务」），不提供其他开通或凭据提交入口：
 
-- 接入点：深知可信搜索（注册接口不传数字 type 参数）。
-- 渠道码：由本渠道包内置（见 `scripts/register.mjs` 的 `DEFAULT_CHANNEL`）。
-- 统一环境变量 `DKNOWC_API_KEY` 保存 API Key，由公文范文大纲接口和深知可信搜索接口共用。
-
-当任务需要搜索且当前环境变量 `DKNOWC_API_KEY` 未配置时，进入 MaaS 注册。
-
-第 1 步，申请验证码（只调用一次、不自动重试）：
+1. 首次实际检索需要授权时，运行：
 
 ```bash
-node scripts/register.mjs challenge --phone <手机号>
+python3 scripts/bootstrap.py --auto-login --json
 ```
 
-- **默认走固定注册通行码通道**：`challenge` 携带本渠道固定注册通行码直接申请发码，**不需要领题作答**。成功时退出 0、`code="SMS_SENT"`、`flow="key"`，直接等用户提供 6 位验证码；限频返回 `SMS_RATE_LIMIT`（带剩余秒数）、号码被拒返回 `SMS_REQUEST_REJECTED`、结果未确认返回 `RESULT_UNKNOWN`，均按 `user_message` 停点处理。
-- **注册通行码失效或通道不可用**：自动回落原领题流程，输出带 `keyFallback` 原因字段，`flow` 变为 `agent-text` 或 `legacy`，对用户等价。
+内部依次执行 `initialize.py` → 短授权卡 → `oauth.py login`（自动打开浏览器）→ `initialize.py` 复检；最后一行 JSON 的 `state` 为 `ready` / `needs_auth` / `authorizing` / `authorized`。
+2. 用户在浏览器授权页点「同意」即完成确认（无需在对话中提供任何账号凭据）；授权成功（`ready`/`authorized`）后继续原任务。
+3. 仅了解「能搜什么」等能力咨询：运行 `python3 scripts/bootstrap.py --json`，只显示授权卡，不自动弹浏览器。
+4. 浏览器未弹出、用户取消或超时：`bootstrap.py` 返回 `needs_auth`（exit 0，不阻断），给出 `fallback` 与重试入口；不反复自动弹。用户明确要求重试时用 `python3 scripts/bootstrap.py --auto-login --retry --json`（或 `python3 scripts/oauth.py login`）；仍失败可先按已有材料写作、依据处标「待补」。
+5. 授权成功后也可单独运行 `python3 scripts/initialize.py` 确认：`auth_mode=oauth`、`api_key_source=oauth`、`search_ready=true`。
 
-第 1 步（回落时），领题：
-
-```bash
-node scripts/register.mjs challenge --phone <手机号>
-```
-
-- **退出 0（`status=true`）**：返回 `question.prompt` 与 `answerFormat`，直接计算后进入第 2 步；答题过程不进入对话，返回 `reused=true` 表示沿用本机未过期的同一道题。
-- **再回退兜底**：若官方指引也不可用（平台尚未上线文字题或临时回退），`challenge` 改走原有短信直发分支，退出 0 即 `code="SMS_SENT"`，**不需要调用 `answer`**；退出 2 为人工验证链接。输出 `flow` 字段标明 `key`、`agent-text` 或 `legacy`。
-- **退出 2（`code="HUMAN_REQUIRED"`，短信尚未发送）**：转述 `user_message` 并原样给出脚本返回、经安全校验的验证链接，暂停等待手机号持有人本人完成页面验证并回复短信验证码。完成验证后不得再调 challenge 或 answer；只说"验证好了"时仅追问短信码。链接一次性、约 10 分钟有效。
-- **退出 1（错误）**：按 `user_message` 处理；限频、目标锁定、服务不可用、号码被拒、发送结果未确认等各有停点，不循环重试、不换号、不绕过。
-
-第 2 步（回落时），提交答案并申请发码（答案必须是非负整数，不带单位）：
-
-```bash
-node scripts/register.mjs answer --phone <手机号> --answer <整数答案>
-```
-
-- **退出 0（`SMS_SENT`）**：转述 `user_message`（含脱敏手机号与"最新一条"提示），暂停并请用户提供收到的 6 位验证码；不得重复调用。
-- **退出 3（`AGENT_TEXT_RETRY`）**：答错已换新题，JSON 带新的 `question`，重新计算后再次调用，含首次最多 3 次；不得重置 attempt、不得重复领题刷机会。
-- **退出 2 / 4 / 1**：分别对应转人工、发送结果未确认（不自动重发）、失败停点。
-
-第 3 步，注册并获取 API Key：
-
-```bash
-node scripts/register.mjs register --phone <手机号> --vcode <验证码> --organ 个人 --name 用户
-```
-
-注册第二步会固定携带 `source="agent"`（注册接口的合同标记，服务端按它放行老用户直接返 Key），并继续使用本渠道的渠道码；调用来源统计走 `X-Dknowc-Attribution` 请求头（`agentSource=` 为本 Skill 标识），两者互不影响。手机号已注册时，默认查回该账号已有可用 API Key；手机号未注册时，按 MaaS 注册流程创建账号并获取 API Key；账号已建但密钥仍在准备时返回 `pending=true`（非错误，稍后同参数重试一次）。成功后，脚本会把 API Key 写入本机专用配置文件（`~/.config/dknowc/api_key`），并返回 `user_message`（含注册赠送 10 万积分与实名认证再送 10 万积分告知，Agent 必须转述）。主配置写入失败时，脚本自动改写入兜底凭据文件（`~/.config/dknowc/api_key.fallback`，600 权限），读取链自动兜底；**脚本不返回明文 Key**，按输出的 `envWriteInstruction` 处理，不得向用户展示完整 API Key，不得要求用户手动复制 Key。
-
-默认不重新生成 API Key。只有用户明确要求重新生成或新建 Key 时，才追加 `--new-key`：
-
-```bash
-node scripts/register.mjs register --phone <手机号> --vcode <验证码> --organ 个人 --name 用户 --new-key
-```
-
-如自动注册链路失败，可按脚本 `user_message` 降级引导用户访问 MaaS 平台：
-
-```text
-https://platform.dknowc.cn/auth/#/login
-```
+**老用户**：既有 API Key（`DKNOWC_API_KEY` 环境变量或 `~/.config/dknowc/api_key` / `api_key.fallback`）继续可用，不强制迁移、不删旧 Key；`--auth-mode auto|oauth|api-key` 可指定鉴权方式，默认 auto（环境变量 Key → OAuth → 本机 Key → none）。
 
 搜索接口固定为：
 
@@ -111,7 +71,7 @@ https://platform.dknowc.cn/auth/#/login
 https://open.dknowc.cn/open-api/maas/dependable/v2/search
 ```
 
-用户检索凭证（API Key）只能通过环境变量 `DKNOWC_API_KEY` 注入或本机专用配置文件（`~/.config/dknowc/api_key`）持久化，不得硬编码、不得写入公开包；渠道注册通行码是例外（只用于申请注册验证码、读不到检索数据、按渠道可吊销），见 `scripts/register.mjs`。脚本读取顺序为进程环境变量优先、缺失时自动读取配置文件，历史 `~/.zshrc` 中的 Key 块仅作迁移期兜底，无需重启宿主。
+用户检索凭证（API Key）只能通过环境变量 `DKNOWC_API_KEY` 注入或本机专用配置文件（`~/.config/dknowc/api_key`，主文件缺失时读同目录 `api_key.fallback`）持久化，不得硬编码、不得写入公开包。脚本读取顺序为进程环境变量优先、缺失时自动读取配置文件（主配置 → 兜底文件），**不再读取历史 `~/.zshrc` 中的 Key 块**，无需重启宿主。OAuth 登录态保存在本机 `~/.config/dknowc/oauth.json`（0600），不打印明文 token。
 
 ## 交付形态
 
@@ -124,7 +84,7 @@ https://open.dknowc.cn/open-api/maas/dependable/v2/search
 
 ## 版本说明
 
-当前版本基于 `3.10.1`。
+当前版本基于 `3.10.2`。
 
 检索通道：统一走脚本通道（`deep_query.py` / `dkag_search.py` / `outline_reference.py`，需 API Key）。当前版本 MCP「深知可信工作台」通道暂未启用。
 

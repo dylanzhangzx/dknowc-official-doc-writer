@@ -22,7 +22,7 @@ import json
 import os
 import re
 import sys
-from datetime import datetime
+from datetime import datetime, timezone
 from pathlib import Path
 
 try:
@@ -544,7 +544,9 @@ def add_gbt_page_numbers(doc, section):
 def set_document_core_properties(doc, title=None):
     """清理并写入基础 DOCX 元数据。"""
     props = doc.core_properties
-    now = datetime.now()
+    # docProps/core.xml 的 created/modified 依 W3CDTF 以 Z（UTC）序列化，python-docx 不会
+    # 把本地时间换算成 UTC；直接写本地时间会让文件属性比真实时刻晚 8 小时。
+    now = datetime.now(timezone.utc)
     props.title = title or ""
     props.subject = ""
     props.author = ""

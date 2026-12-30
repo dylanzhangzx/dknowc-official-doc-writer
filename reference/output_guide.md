@@ -165,10 +165,10 @@ python3 scripts/format_document.py \
 
 异常处理：
 - 如当前环境无法运行 `python3`，或初始化结果显示 `ready=false`、`python_docx=false`、`requests=false`，必须暂停，不得继续执行搜索、写作、Word、红头或产出物 HTML 生成。
-- 缺失 `python-docx` 或 `requests` 时，先向用户说明影响；经用户同意后，可执行 `python3 -m pip install python-docx requests` 安装依赖，安装后重新运行初始化检查。未经用户同意不得自行安装。
+- 缺失 `python-docx` 或 `requests` 时，先向用户说明影响；经用户同意后，可执行 `python3 -m pip install python-docx requests` 安装依赖（若报 `externally-managed-environment`/PEP 668，改用 `python3 -m venv ~/.dknowc-venv` 虚拟环境安装并用其解释器跑脚本，详见 README「依赖」），安装后重新运行初始化检查。未经用户同意不得自行安装。
 - 如用户不同意安装依赖，执行 `python3 scripts/initialize.py --decline-dependency-install` 记录拒绝状态，后续不再反复询问，但仍因缺少必备依赖暂停相关能力。
 - 如缺少 Python 或运行环境无权限安装依赖，提示用户切换到具备 Python 的 Agent/运行环境，或由用户/平台管理员先完成安装。
-- 仅当任务需要深知搜索、且初始化结果显示 `api_key_configured=false` 或 `search_ready=false` 时，才暂停并引导用户完成 MaaS 注册获取 Key；注册脚本会将 `DKNOWC_API_KEY` 写入本机专用配置文件（`~/.config/dknowc/api_key`）；主配置写入失败时自动写入兜底凭据文件（`~/.config/dknowc/api_key.fallback`，600 权限），读取链自动兜底，直接重新运行初始化检查即可继续，**不查找也不使用脚本返回的明文 Key**。需要搜索时先向用户说明搜索能力价值：深知公文写作可在覆盖 600 万篇公开规范性文件的权威资料库中边查边写，提供准确的最新情况分析与最新政策依据。不需要搜索的写作任务（简单通知、改写润色、只生成 Word、仅基于用户材料写作）即使未配置 API Key 也可正常继续。
+- 仅当任务需要深知搜索、且初始化结果显示 `api_key_configured=false` 或 `search_ready=false` 时，才暂停并引导用户完成 OAuth 授权（`python3 scripts/oauth.py login`，用户先在浏览器点「同意」）；按 `reference/initialization.md` 与 `reference/onboarding_scripts.md` 执行，**不提供其它开通方式**。OAuth 不可用或被拒时明确说明开通未完成并引导重新走 OAuth，或先按已有材料写作、依据处标「待补」。需要搜索时先向用户说明搜索能力价值：深知公文写作可在覆盖 600 万篇公开规范性文件的权威资料库中边查边写，提供准确的最新情况分析与最新政策依据。不需要搜索的写作任务（简单通知、改写润色、只生成 Word、仅基于用户材料写作）即使未授权也可正常继续。
 - 字体不作为初始化阻断项，不主动检测、安装或引导用户安装字体。Word 文档会写入公文常用字体名称；打开端如缺少对应字体，Word/WPS 可能自动替换。
 - 普通 Word 或红头 Word 生成失败、输出文件缺失、脚本报错或关键格式检查失败时，必须暂停并向用户说明问题。
 - 请用户确认下一步：重试生成、调整正文后重试、只返回正文、暂缓生成文件，或改为生成另一种格式。
@@ -332,7 +332,7 @@ python3 scripts/source_note_html.py official-docs/input/标题_溯源核验报�
 python3 scripts/initialize.py
 ```
 
-如果 `python3` 不可运行，或初始化结果显示 `ready=false`、`python_docx=false`、`requests=false`，必须先暂停（依赖缺失处理见"工作原则"）。API Key 按需前置：不需要搜索的任务即使未配置 Key 也可正常生成 Word；需要搜索的任务按"启动初始化"的注册流程处理。
+如果 `python3` 不可运行，或初始化结果显示 `ready=false`、`python_docx=false`、`requests=false`，必须先暂停（依赖缺失处理见"工作原则"）。检索凭证按需前置：不需要搜索的任务即使未授权也可正常生成 Word；需要搜索的任务按"启动初始化"的 OAuth 授权流程处理。
 
 用户明确授权保存常用设置时，才执行：
 
@@ -396,7 +396,7 @@ python3 scripts/format_check.py <Word> --json              # 机器可读
 | 7.3.1 | **同级序号段落首行缩进不一致**（如后补条目约 1.5 字符 vs 首版 2 字符）→ error（法定公文）/ warn（事务文书） |
 | 7.3.5.4 | 成文日期用阿拉伯数字、年份全称四位、月日不编虚位（`12月03日` ✗） |
 | 7.3.6 | 附注（如「（联系人：…，联系电话：…）」）编排在成文日期**下一行**、中间不空行、居左空二字、全角圆括号 |
-| 7.3.5.2 | `--seal no` 时：正文（或附件说明）下**空一行**右空二字编排发文机关署名；docx 校验署名右空二字 |
+| 7.3.5.2 | `--seal no` 时：正文（或附件说明）下**空一行**右空二字编排发文机关署名（附件说明后按排版器固定空三行规则，1 行或 3 行均判通过）；docx 校验署名右空二字 |
 | 占位 | 标题、发文机关署名、成文日期出现 `××`/`XX`/〔待补〕等一律 error；**联系人占位为 warn**（可写 `××` + 待填清单，不阻断） |
 
 ### 3. 提示项（warn/info，不阻断）

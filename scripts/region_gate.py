@@ -4,7 +4,7 @@
 **为什么要有**：地域参数各线行为不一致（有的原样传行政区划码、有的传"全国"、有的允许多值），
 导致"传了地域但没生效"这类静默错误。本模块把统一规范做成**唯一入口**，所有脚本都必须经它。
 
-统一规范（lead 2026-12-14 定，与法律线 `region_gate.py` 同一张表——**本文件表项拷自法律线，不自行重写**）：
+统一规范（lead 2026-12-14 定，使用全公司统一表——**本文件表项来自统一规范，不自行重写**）：
 
 | 输入 | 行为 |
 |---|---|
@@ -42,7 +42,7 @@ if hasattr(_sys.stdout, "reconfigure"):
 import re
 import sys
 
-# ── 以下常量与函数体取自法律线 `legal-assistant/scripts/region_gate.py`（同一张表，不自行重写）──
+# ── 以下常量与函数体取自全公司统一地域规范（同一张表，不自行重写）──
 API_REGION_PARAM = "service_area"
 
 # 简称 → 规范中文地名（接口只认规范地名；用户常答「北京」「广东」）
@@ -57,7 +57,7 @@ REGION_SHORT_TO_FULL = {
     "青海": "青海省", "宁夏": "宁夏回族自治区", "新疆": "新疆维吾尔自治区",
     "香港": "香港特别行政区", "澳门": "澳门特别行政区", "台湾": "台湾省",
 }
-# 全国类 token（2026-12-14 与税务线 `tax_client.py: NATIONWIDE_AREA_TOKENS` **逐项对齐**，共 10 项）
+# 全国类 token（2026-12-14 与全公司统一规范 **逐项对齐**，共 10 项）
 NATIONAL_REGION_VALUES = {
     "全国", "中国", "中华人民共和国", "国家", "国家层面", "中国大陆", "全国各地",
     "大陆", "内地", "nationwide",
@@ -89,7 +89,7 @@ def normalize_region(value: str) -> str:
     if text in REGION_SHORT_TO_FULL:
         return REGION_SHORT_TO_FULL[text]
     # 本线按 lead 2026-12-14 六项规范**加严**：词表外必须"看起来像中文地名"，否则 exit 2。
-    # （法律线此处是"原样透传"；本线按统一表格要求「abc → exit 2 格式不可识别」。）
+    # 按统一表格要求「abc → exit 2 格式不可识别」，不做原样透传。
     if not _looks_like_place_name(text):
         raise RegionInputError("地域格式不可识别：请传中文地名，如「北京市」「广东省」")
     return text

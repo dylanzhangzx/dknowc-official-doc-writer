@@ -81,13 +81,13 @@ def detect_quota_exhausted(status_code=None, errmsg=None):
 def user_message_for_error(status_code=None, quota_exhausted=False):
     """按错误类型返回给用户的固定话术（本地模板，Agent 按原文告知用户，不要改写）。"""
     if quota_exhausted:
-        return (f"检索调不动，很可能是积分用完了：到 {MAAS_PLATFORM_URL} 看一下积分，"
-                "完成实名认证可以再领 10 万积分。")
+        return (f"检索调不动，很可能是积分用完了：到 {MAAS_PLATFORM_URL} 查看积分与权益说明"
+                "（具体以平台页面为准）。")
     if status_code == 401:
-        return "访问密钥校验没通过（密钥可能已失效），我重新获取一下密钥；还不行的话需要重新验证手机号。"
+        return "访问密钥校验没通过（凭证可能已失效）。请重新运行 python3 scripts/oauth.py login 完成 OAuth 授权；如仍失败，先用已有材料写，政策依据处标'待补'。"
     if status_code == 403:
-        return (f"当前密钥没有检索权限（可能类型不符或已变更）。到 {MAAS_PLATFORM_URL} 查看密钥权限，"
-                "或重新验证手机号获取新密钥。")
+        return (f"当前凭证没有检索权限（可能类型不符或已变更）。请重新运行 python3 scripts/oauth.py login 完成 OAuth 授权，"
+                f"或到 {MAAS_PLATFORM_URL} 查看权限。")
     if status_code == 500:
         return "检索服务暂时异常，我稍后再试；持续异常的话先基于已有检索结果整理回答，关键依据标注'依据待核验'。"
     return "检索暂时没连上（网络波动），稍等我再试一次；持续失败的话先基于已有检索结果整理回答，关键依据标注'依据待核验'。"

@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """调用公文范文大纲接口，生成写作结构参考。"""
 
+from __future__ import annotations
+
 import sys as _sys
 
 if hasattr(_sys.stdout, "reconfigure"):
@@ -121,14 +123,32 @@ def call_outline_api(query: str, api_key: str, timeout: int, auth_mode: str = "a
     return response.status_code, body, elapsed
 
 
-def build_output(query: str, status_code: int, body: dict | str, elapsed: float) -> dict:
+class AuthRequiredError(ValueError):
+    """没有可用凭证（OAuth 未登录 / 未配置 API Key）。"""
+
+
+def auth_required_message(auth_mode: Optional[str]) -> str:
+    """无可用凭证时的 message，与鉴权模式口径一致。"""
+    mode = (auth_mode or os.environ.get("DKNOWC_AUTH_MODE") or "auto").strip().lower()
+    if mode == "oauth":
+        return "没有可用凭证：请先运行 python3 scripts/oauth.py login 完成 OAuth 登录。"
+    if mode in ("api-key", "api_key", "apikey"):
+        return f"没有可用凭证：请配置环境变量 {API_KEY_ENV}。"
+    return ("没有可用凭证：请先运行 python3 scripts/oauth.py login 完成 OAuth 登录"
+            f"（或配置环境变量 {API_KEY_ENV}）。")
+
+
+def build_output(query: str, status_code: int, body: dict | str, elapsed: float,
+                 auth_mode: str = "api_key") -> dict:
+    # request_meta.auth 必须与实际鉴权一致：OAuth 模式实际走 Authorization: Bearer。
+    auth_note = "oauth bearer token" if auth_mode == "oauth" else f"api-key from {API_KEY_ENV}"
     result = {
         "request_meta": {
             "query": query,
             "url": OUTLINE_API_URL,
             "elapsed_seconds": elapsed,
             "status_code": status_code,
-            "auth": f"api-key from {API_KEY_ENV}",
+            "auth": auth_note,
         },
         "raw_response": body,
     }
@@ -188,15 +208,14 @@ def main():
             _res = None
         if _res is not None:
             if _res.mode == "none":
-                raise ValueError("没有可用凭证：请先运行 python3 scripts/oauth.py login 完成 OAuth 登录"
-                                 "（或配置环境变量 DKNOWC_API_KEY）")
+                raise AuthRequiredError(auth_required_message(args.auth_mode))
             api_key = _res.token
             _auth_mode_used = _res.mode
         else:
             api_key = load_api_key()
         output_path = resolve_output_json(args.output, query)
         status_code, body, elapsed = call_outline_api(query, api_key, args.timeout, auth_mode=_auth_mode_used)
-        result = build_output(query, status_code, body, elapsed)
+        result = build_output(query, status_code, body, elapsed, auth_mode=_auth_mode_used)
 
         output_path.parent.mkdir(parents=True, exist_ok=True)
         with output_path.open("w", encoding="utf-8") as f:
@@ -218,6 +237,14 @@ def main():
         if status_code != 200:
             return 1
         return 0
+    except AuthRequiredError as exc:
+        print(json.dumps({
+            "success": False,
+            "outline_available": False,
+            "error": str(exc),
+        }, ensure_ascii=False, indent=2), file=sys.stderr)
+        # 与 deep_query.py / dkag_search.py 一致：无凭证用退出码 2。
+        return 2
     except Exception as exc:
         print(json.dumps({
             "success": False,

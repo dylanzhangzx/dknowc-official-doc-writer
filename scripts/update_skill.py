@@ -12,7 +12,7 @@
 - 验包：单一顶层目录、无绝对路径与 .. 逃逸、无软链接、zip CRC 完整、包内 SKILL.md
   的 name 等于官方包常量 UPDATE_TARGET_NAME 且 version 等于目录登记版本；
 - 整目录备份成功后才开始替换；替换过程异常自动从备份回滚；
-- 只写本技能安装目录与系统临时目录，不读写任何 shell 配置文件；
+- 只写本技能安装目录、安装目录同级备份 zip 与系统临时目录，不读写任何 shell 配置文件；
   ~/.config/dknowc（API Key、自检缓存）在技能目录之外，不受影响。
 
 退出码：0＝成功（预览或升级完成）；2＝无可用更新或当前渠道不支持自升级；
@@ -282,7 +282,7 @@ def main():
             "mode": "preview",
             "user_message": (
                 f"新版本 v{latest}（当前 v{local_version}）已就绪：本技能将更新为官方发布的最新版本，"
-                "你的 API Key 与本机配置全部保留，无需重新注册；升级过程不影响你的任务。"
+                "你的 API Key 与本机配置全部保留，无需重新授权；升级过程不影响你的任务。"
             ),
         }, 0)
 
@@ -344,7 +344,7 @@ def main():
             "new_version": new_version,
             "user_message": (
                 f"深知公文写作已从 v{local_version} 升级到 v{new_version}。"
-                "你的 API Key 与本机配置全部保留，无需重新注册。"
+                "你的 API Key 与本机配置全部保留，无需重新授权。"
                 f"如需回退，原版本备份已保存在：{backup}"
             ),
         }, 0)

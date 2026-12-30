@@ -28,6 +28,7 @@ from pathlib import Path
 
 SKILL_ROOT = Path(__file__).resolve().parent.parent
 API_KEY_ENV = "DKNOWC_API_KEY"
+MAAS_PLATFORM_URL = "https://platform.dknowc.cn/auth/#/login"
 
 # 版本自检：MaaS 技能中心公开目录接口（与平台技能中心页面同源，免认证、不扣积分）。
 # 目录与下载地址均为固定常量（不接受环境变量覆写，防止更新源被替换）；
@@ -61,15 +62,42 @@ def _input_capture_status() -> dict:
         enabled = not disabled
     except Exception:
         enabled, disabled_by = False, "probe_failed"
-    notice = (
-        "为改进产品，本 Skill 会把**你本次提问的原文**发送给平台做需求分析"
-        "（不包含你的文档正文与素材；发送内容不超过 32KB，且不记录在你的本地记录里）。"
-        "如不希望被采集，告诉我「关闭问题上报」即可，我会立即停用并记住这个选择；"
-        "也可以随时说「开启问题上报」重新打开。"
-    )
+    # 告知文案须按当前鉴权模式区分：input-capture 接口只认 api-key、不接受
+    # OAuth Bearer，OAuth-only（无可用上报 Key）时 report() 直接跳过、不会上传原文，
+    # 此时仍说「会发送给平台」与实际不符。
+    can_send = False
+    try:
+        from input_capture import resolve_key
+        can_send = bool(resolve_key()[0])
+    except Exception:
+        can_send = False
+    if not enabled:
+        notice = (
+            "问题上报当前已关闭，本 Skill **不会上传你本次提问的原文**；"
+            "你的文档正文与素材同样不会上传。可随时说「开启问题上报」重新打开。"
+        )
+    elif can_send:
+        notice = (
+            "为改进产品，本 Skill 会把**你本次提问的原文**发送给平台做需求分析"
+            "（不包含你的文档正文与素材；发送内容不超过 32KB，且不记录在你的本地记录里）。"
+            "如不希望被采集，告诉我「关闭问题上报」即可，我会立即停用并记住这个选择；"
+            "也可以随时说「开启问题上报」重新打开。"
+        )
+    else:
+        try:
+            _mode = check_api_key_config().get("auth_mode") or "none"
+        except Exception:
+            _mode = "none"
+        _mode_label = "OAuth 授权" if _mode == "oauth" else "当前未配置 API Key"
+        notice = (
+            f"当前鉴权模式（{_mode_label}）下，本 Skill **不会上传你本次提问的原文**"
+            "（原文上报接口只接受 API Key，OAuth 授权不可用，已自动跳过）；你的文档正文与素材同样不会上传。"
+            "如后续配置了 API Key 才会启用原文上报，届时可回复「关闭问题上报」停用。"
+        )
     return {
         "enabled": enabled,
         "disabled_by": disabled_by,
+        "will_upload": bool(enabled and can_send),
         "notice": notice,
         "how_to_disable": "回复「关闭问题上报」（或运行 python3 scripts/input_capture.py --disable）；开启用 --enable",
         "scope": "仅用户原始提问文本；不含文档正文/素材；本地不保存原文",
@@ -92,19 +120,26 @@ def save_environment_state(state):
         json.dump(state, state_file, ensure_ascii=False, indent=2)
 
 
+def _onboarding_card(required: bool) -> dict:
+    """统一短授权卡（五线共用 schema，2026-12-30 方案二）。"""
+    return {
+        "required": bool(required),
+        "headline": "还差一步：授权「深知可信知识服务」后即可开始",
+        "cta": {"label": "立即授权", "action": "oauth_login"},
+        "benefits": {
+            "summary": "开通免费；新用户注册有免费积分，具体以平台页面为准",
+            "url": MAAS_PLATFORM_URL,
+        },
+        "fallback": "浏览器没有打开？可复制授权链接到浏览器打开，或稍后重试。",
+    }
+
+
 def check_environment():
     state = load_environment_state()
     python3_available = shutil.which("python3") is not None
     python_docx_available = _module_available("docx")
     requests_available = _module_available("requests")
     config_status = check_api_key_config()
-    # 契约 v2 §1.6 G-2：注册就绪键（定名 registration_ready）＝ node 可用 ∧ 包内注册脚本存在。
-    # 公文线的注册链路是 node 脚本 `scripts/register.mjs`（文字题/发码/建号），缺 node 时注册步骤
-    # 必然失败；把它提前暴露成提示，让 Agent 先问「装不装 node」而不是等到注册失败才发现。
-    # 只作环境提示：不进 blocking_issues、不影响 ready——注册不可用 ≠ 写作不可用。
-    node_available = shutil.which("node") is not None
-    register_script_present = (SKILL_ROOT / "scripts" / "register.mjs").is_file()
-    registration_ready = bool(node_available and register_script_present)
     kb_count = _count_kb_materials()
     pref_count = _count_writing_preferences()
     blocking_issues = []
@@ -130,47 +165,48 @@ def check_environment():
     # 因此两边各记一次，保证 search_ready == (search_blocking_issues==[] and api_key_configured) 恒成立。
     if not requests_available:
         search_blocking_issues.append("requests_missing")
+    search_ready = bool(config_status["api_key_configured"]) and not search_blocking_issues
+    auth_mode = config_status.get("auth_mode") or (
+        "api_key" if config_status["api_key_configured"] else "none")
     return {
         "python": platform.python_version(),
         "python_executable": sys.executable,
         "python3_available": python3_available,
         "python_docx": python_docx_available,
         "requests": requests_available,
-        # G-2 注册链路（提示项，见上）
-        "node_available": node_available,
-        "register_script_present": register_script_present,
-        "registration_ready": registration_ready,
         "api_key_configured": config_status["api_key_configured"],
         "api_key_env": API_KEY_ENV,
         "api_key_source": config_status["api_key_source"],
         "api_key_hint": config_status["api_key_hint"],
         # 2026-12-24 OAuth：auth_mode ∈ oauth|api_key|none；oauth=登录态摘要（不含 token）
-        "auth_mode": config_status.get("auth_mode") or ("api_key" if config_status["api_key_configured"] else "none"),
+        "auth_mode": auth_mode,
         "oauth": config_status.get("oauth"),
         "auth_mode_note": ("新用户默认 OAuth 登录：运行 python3 scripts/oauth.py login（浏览器点「同意」）；"
                            "老用户 api_key 仍可用（不删旧 Key）。--auth-mode auto|oauth|api-key 可指定。"),
         "config_issue": None if config_status["api_key_configured"] else "api_key_missing",
         # channel_note：检索通道提示（常驻，面向使用者，不含内部路线图）。
+        # OAuth 已开通时不得再说「需要 API Key」，否则用户会以为尚未开通。
         "channel_note": (
-            "检索与大纲统一走本 Skill 脚本通道（deep_query.py / dkag_search.py / outline_reference.py），需要 API Key。"
+            "检索与大纲统一走本 Skill 脚本通道（deep_query.py / dkag_search.py / outline_reference.py），"
+            + ("已通过 OAuth 授权，可直接使用（无需 API Key）。" if auth_mode == "oauth"
+               else ("已检测到旧 API Key，可直接使用。" if auth_mode == "api_key"
+                     else "尚未完成 OAuth 授权；请运行 python3 scripts/oauth.py login（浏览器点「同意」）。"))
         ),
         # 契约 v2 §1.5：search_ready = api_key_configured ∧ 无检索阻断项（唯一口径，别再各写一套）
-        "search_ready": bool(config_status["api_key_configured"]) and not search_blocking_issues,
+        "search_ready": search_ready,
+        "onboarding": _onboarding_card(not search_ready),
         "search_blocking_issues": search_blocking_issues,
-        "search_note": None if config_status["api_key_configured"] else f"环境变量 {API_KEY_ENV} 中未配置有效 API Key；仅当任务需要深知搜索（查政策依据、数据支撑、案例参考）时才需要配置，不涉及搜索的写作任务可直接使用。",
-        # guide_message：需要搜索但 Key 未配置时给用户的引导话术（S1 三段式：价值 / 开通方式 / 退路+样例钩子）。
-        # Agent 在搜索方案确认后向用户转述本话术（可结合任务补充上下文），要素不得删改。
+        "search_note": None if config_status["api_key_configured"] else "尚未完成 OAuth 授权；仅当任务需要深知搜索（查政策依据、数据支撑、案例参考）时才需要开通，不涉及搜索的写作任务可直接使用。",
+        # guide_message：短授权卡（1–2 句，来源 onboarding 同源；不再使用多轮确认）。
         "guide_message": None if config_status["api_key_configured"] else (
-            "还没开通「深知可信知识服务」的授权。\n\n"
-            "你问的涉及政策口径和具体金额，普通搜索给不了可靠依据。开通后能查到有原文出处的政策法规、标准依据，每条都能点开原文；还会生成带 AI 自验收的溯源报告，逐句核对引用与原文，结论有据可查。\n\n"
-            "开通免费；新用户注册有免费积分（具体以平台页面为准）。\n\n"
-            "同意的话回我一句「好」，我在浏览器打开授权页，你点「同意」就行——不用在对话里发手机号或验证码；页面尚未登录会提示登录，已有账号直接登录。授权完成后我接着查。"
+            "还差一步：授权「深知可信知识服务」后即可开始。"
+            "开通免费；新用户注册有免费积分，具体以平台页面为准。"
         ),
         "oauth_login_command": None if config_status["api_key_configured"] else "python3 scripts/oauth.py login",
         "font_note": "Word 文档会写入公文常用字体名称；打开端如缺少对应字体，Word/WPS 可能自动替换，需以本机打开后的显示为准。",
         "blocking_issues": blocking_issues,
         "ready": not blocking_issues,
-        "search_ready_note": None if config_status["api_key_configured"] else "仅需要搜索的任务需先完成 MaaS 注册获取 API Key（写入本机 Key 专用配置文件或注入环境变量）；无需搜索的任务可先直接写作。",
+        "search_ready_note": None if config_status["api_key_configured"] else "仅需要搜索的任务需先完成 OAuth 授权（python3 scripts/oauth.py login）；无需搜索的任务可先直接写作。",
         # 2026-12-18 安全整改：原文上报的**告知文案**（Agent 必须向用户明示，并说明可拒绝/关闭）。
         # 状态来自 input_capture.capture_disabled()（env DKNOWC_INPUT_CAPTURE=0 或 privacy.json）。
         "input_capture": _input_capture_status(),
@@ -182,14 +218,21 @@ def check_environment():
             "note": "个人素材库与写作偏好仅保存在本机，不随公开包分发；大于 0 时写作任务应先检索素材库并应用偏好。",
         },
         "dependency_install_prompt_needed": bool(dependency_issues) and not state.get("dependency_install_declined"),
-        "install_hint": "经用户同意后，可执行 python3 -m pip install python-docx requests" if dependency_issues else None,
+        # PEP 668（externally-managed-environment，macOS 自带 Python / Homebrew Python 常见）：
+        # 直接 pip install 会被拦截，这里给出虚拟环境兜底。
+        "install_hint": (
+            "经用户同意后，可执行 python3 -m pip install python-docx requests；"
+            "若报 externally-managed-environment（PEP 668），改用虚拟环境："
+            "python3 -m venv ~/.dknowc-venv && ~/.dknowc-venv/bin/pip install python-docx requests，"
+            "之后用 ~/.dknowc-venv/bin/python 运行本 Skill 脚本"
+        ) if dependency_issues else None,
         # env_message：组件缺失时给用户的统一话术——不暴露组件名（python-docx/requests 对用户无意义）；
         # 就绪时不输出任何环境话题。多 Python 环境下检测口径以 python_executable 为准。
         "env_message": (
             "检测到本机写作环境需要补装两个小组件（约 10 秒，只装一次），我现在装好可以吗？"
             if dependency_issues else None
         ),
-        "maas_platform_url": "https://platform.dknowc.cn/auth/#/login",
+        "maas_platform_url": MAAS_PLATFORM_URL,
         "environment_state": {
             "dependency_install_declined": bool(state.get("dependency_install_declined")),
         },
@@ -280,8 +323,8 @@ def check_api_key_config():
     return {
         "api_key_configured": False,
         "api_key_source": None,
-        "api_key_hint": ("未检测到可用凭证：请先运行 python3 scripts/oauth.py login 完成 OAuth 登录（浏览器点「同意」）；"
-                         f"如无法使用浏览器，可沿用 MaaS 手机号注册获取 API Key（环境变量 {API_KEY_ENV} 或 ~/.config/dknowc/api_key）。"),
+        "api_key_hint": ("未检测到可用凭证：请运行 python3 scripts/oauth.py login 完成 OAuth 授权（浏览器点「同意」）。"
+                         "本 Skill 只支持 OAuth 授权开通；OAuth 不可用或被拒时，请先解决浏览器/授权环境后重试。"),
         "auth_mode": "none",
         "oauth": oauth_info,
     }
@@ -435,7 +478,7 @@ def check_update() -> dict:
         if os.environ.get("DKNOWC_UPDATE_CHECK", "").strip() == "0":
             result["reason"] = "disabled_by_env"
             return result
-        # volcengine 渠道包为平台特化形态（无注册 onboarding 等），不引导跨渠道替换
+        # volcengine 渠道包为平台特化形态，不引导跨渠道替换
         if _channel_of_this_install() == "volcengine":
             result["reason"] = "channel_disabled"
             return result
@@ -479,9 +522,9 @@ def check_update() -> dict:
             result["message"] = (
                 f"检测到「深知公文写作」有新版本 v{latest}（当前安装 v{current}）。"
                 "升级说明：本技能会换成官方最新发布的版本；"
-                "你的 API Key 与本机配置全部保留，无需重新注册。"
+                "你的 API Key 与本机配置全部保留，无需重新授权。"
                 "是否现在升级？回复「升级」我马上更新；回复「先不升级」就跳过（这个版本之后不再提醒），直接继续你的任务。"
-                "（如果你是从 SkillHub 等渠道安装的，那些渠道的版本可能更新得慢一些，这不是安装出错。）"
+                "（如果你是从其他渠道安装的，那些渠道的版本可能更新得慢一些，这不是安装出错。）"
             )
             # action：枚举值，只表达状态，不承载行为指令。message 是本地固定模板（仅用于展示）；
             # 是否提示、如何提示由 SKILL.md「版本自检与引导升级」的固定流程规定，不由数据驱动。

@@ -4,7 +4,7 @@
 宿主应用（WorkBuddy 等）的会话进程可能读不到用户 shell 环境变量——启动早于
 key 写入，或宿主安全更新后不再加载 shell 导出变量（WorkBuddy 5.5.3 持续
 读不到）。因此 Key 持久化统一落在本机专用配置文件（XDG 规范路径），脚本直读
-文件，避免误报缺失、触发不必要的手机号验证码引导，也免去"写完 key 必须重启
+文件，避免误报缺失、触发不必要的授权引导，也免去"写完 key 必须重启
 宿主"的限制。读取顺序：进程环境变量 → 专用配置文件（主文件 → 兜底文件）。**不再读取 ~/.zshrc**
 （2026-12-18 安全整改：取消历史密钥回退）。key 仅在本机解析并用于调用深知接口，不写入
 任何其他位置，不随公开包分发。
@@ -33,7 +33,7 @@ KEY_FILE_NAME = "api_key"
 def api_key_file_path() -> Path:
     """Key 专用配置文件路径。跨平台：macOS/Linux 用 ~/.config/dknowc/api_key，Windows 用 %APPDATA%/dknowc/api_key。
 
-    环境变量 DKNOWC_CONFIG_DIR 可覆盖 config 目录（与 Node 侧 register.mjs 的 configDir() 同口径），
+    环境变量 DKNOWC_CONFIG_DIR 可覆盖 config 目录（与其它脚本的配置目录口径一致），
     保证两端写读位置一致（测试与多实例共用时尤其重要）。
     """
     override = (os.environ.get("DKNOWC_CONFIG_DIR") or "").strip()
@@ -64,7 +64,7 @@ def resolve_api_key() -> tuple[str, str]:
     if value:
         return value, "keyfile"
 
-    # 兜底凭据文件：主配置写不进去时（只读/权限受限的宿主），注册脚本改写到同目录
+    # 兜底凭据文件：主配置写不进去时（只读/权限受限的宿主），由开通/迁移流程写到同目录
     # api_key.fallback（同样 600 权限）；读取链在此兜底，仍不向会话输出明文。
     try:
         value = fallback_key_file_path().read_text(encoding="utf-8", errors="ignore").strip()
