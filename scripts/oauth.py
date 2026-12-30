@@ -49,6 +49,150 @@ SCHEMA_VERSION = 2
 HTTP_TIMEOUT = 30
 
 
+# ── Local OAuth callback result page ───────────────────────────────────
+# Kept byte-identical in all five Skill copies: trusted-search, legal,
+# official-doc, PPT and tax. It is self-contained (inline CSS, inline base64
+# logo, no remote assets) because the callback is served by a local loopback
+# HTTP server and must still render while the browser is offline.
+_CALLBACK_RESULT_COPY = {
+    "success": ("is-success", "✓", "已收到授权结果", "请关闭此页面并回到对话确认登录状态。"),
+    "cancelled": ("is-cancelled", "×", "授权已取消", "本次授权未完成，可关闭此页面并回到对话；如需连接，请重新发起授权。"),
+    "error": ("is-error", "!", "授权未完成", "授权未完成，请关闭此页面并回到对话后重试。"),
+    "state_mismatch": ("is-error", "!", "授权未完成", "回调校验未通过，请关闭此页面并回到对话后重新发起授权。"),
+    "missing_code": ("is-error", "!", "授权未完成", "未收到授权结果，请关闭此页面并回到对话后重试。"),
+}
+_CALLBACK_LOGO_DATA_URI = "data:image/png;base64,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"
+_CALLBACK_PAGE_CSS = """* { box-sizing: border-box; }
+html, body { min-height: 100%; }
+body {
+  margin: 0;
+  min-height: 100vh;
+  color: #241531;
+  background-color: #f7f2ff;
+  background-image:
+    radial-gradient(900px 520px at 8% 8%, rgba(143,53,221,.10), transparent 62%),
+    radial-gradient(760px 480px at 92% 88%, rgba(83,106,243,.10), transparent 64%),
+    linear-gradient(140deg, #fbf8ff 0%, #f7f4ff 48%, #f4f6ff 100%);
+  font-family: "Microsoft YaHei", "PingFang SC", Arial, sans-serif;
+  line-height: 1.55;
+}
+.brand {
+  position: fixed;
+  top: 26px;
+  left: 30px;
+  z-index: 2;
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  color: #272238;
+  font-size: 15px;
+  font-weight: 700;
+  line-height: 1.25;
+  text-decoration: none;
+}
+.brand-logo {
+  display: block;
+  width: 28px;
+  height: 28px;
+  border-radius: 50%;
+  object-fit: cover;
+  box-shadow: 0 4px 12px rgba(85,49,209,.18);
+}
+.page {
+  min-height: 100vh;
+  display: grid;
+  place-items: center;
+  padding: 88px 24px 48px;
+}
+.card {
+  width: min(460px, 100%);
+  padding: 40px 28px;
+  border: 1px solid #eadff5;
+  border-radius: 16px;
+  background: #fff;
+  box-shadow: 0 24px 68px rgba(70,27,105,.12);
+  text-align: center;
+}
+.result-icon {
+  width: 54px;
+  height: 54px;
+  margin: 0 auto 18px;
+  display: grid;
+  place-items: center;
+  border-radius: 50%;
+  color: #4b0c77;
+  background: #f0e7ff;
+  font-size: 30px;
+  font-weight: 800;
+  line-height: 1;
+}
+.result-icon.is-error { color: #b42318; background: #fdeceb; }
+.result-icon.is-cancelled { color: #4b0c77; background: #f0e7ff; }
+h1 { margin: 0; color: #4b0c77; font-size: 25px; line-height: 1.3; letter-spacing: .5px; }
+.lede { max-width: 320px; margin: 10px auto 0; color: #6f6577; font-size: 15px; }
+.primary {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+  min-height: 50px;
+  margin-top: 24px;
+  padding: 0 24px;
+  border-radius: 10px;
+  color: #fff;
+  background: linear-gradient(90deg, #8f35dd, #536af3);
+  box-shadow: 0 12px 24px rgba(111,63,226,.18);
+  font-size: 16px;
+  font-weight: 700;
+  text-decoration: none;
+}
+.primary:hover { filter: brightness(.98); }
+.primary:focus-visible { outline: 2px solid #6512ad; outline-offset: 3px; }
+@media (max-width: 520px) {
+  .brand { top: 16px; left: 16px; gap: 8px; font-size: 13px; }
+  .brand-logo { width: 24px; height: 24px; }
+  .page { padding: 74px 16px 32px; }
+  .card { padding: 34px 20px 30px; }
+  h1 { font-size: 24px; }
+  .lede { font-size: 14px; }
+}
+"""
+
+
+def _callback_result_html(page_state: str) -> str:
+    """Render a self-contained result page without exposing codes or tokens."""
+    icon_class, icon, title, message = _CALLBACK_RESULT_COPY.get(
+        page_state, _CALLBACK_RESULT_COPY["error"])
+    return (
+        "<!doctype html>\n"
+        "<html lang=\"zh-CN\">\n"
+        "<head>\n"
+        "  <meta charset=\"utf-8\">\n"
+        "  <meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n"
+        "  <meta name=\"color-scheme\" content=\"light\">\n"
+        "  <title>深知智能 MaaS 服务</title>\n"
+        "  <style>" + _CALLBACK_PAGE_CSS + "</style>\n"
+        "</head>\n"
+        "<body>\n"
+        "<a class=\"brand\" href=\"https://platform.dknowc.cn/\" target=\"_blank\" rel=\"noopener noreferrer\" "
+        "aria-label=\"返回深知MaaS服务平台\">\n"
+        "  <img class=\"brand-logo\" src=\"" + _CALLBACK_LOGO_DATA_URI + "\" alt=\"\" width=\"28\" height=\"28\">\n"
+        "  <span>深知智能 MaaS 服务</span>\n"
+        "</a>\n"
+        "<main class=\"page\">\n"
+        "  <section class=\"card\" aria-labelledby=\"result-title\">\n"
+        "    <div class=\"result-icon " + icon_class + "\" aria-hidden=\"true\">" + icon + "</div>\n"
+        "    <h1 id=\"result-title\">" + title + "</h1>\n"
+        "    <p class=\"lede\">" + message + "</p>\n"
+        "    <a class=\"primary\" href=\"https://platform.dknowc.cn/\" target=\"_blank\" rel=\"noopener noreferrer\">"
+        "去MaaS查看更多深知能力</a>\n"
+        "  </section>\n"
+        "</main>\n"
+        "</body>\n"
+        "</html>\n"
+    )
+
+
 class OAuthError(RuntimeError):
     """OAuth 流程错误。"""
 
@@ -421,20 +565,23 @@ def login(open_browser: bool = True, timeout: int = TIMEOUT) -> dict:
             desc = (params.get("error_description") or [""])[0]
             if err:
                 result["error"] = err
-                body = "已取消授权，可关闭此页面。"
+                page_state = "cancelled" if err == "access_denied" else "error"
             elif got_state != state:
                 result["error"] = "state_mismatch"
-                body = "state 校验失败（可能是过期/伪造回调），请重新登录。"
+                page_state = "state_mismatch"
             elif not code:
                 result["error"] = "missing_code"
-                body = "未收到 code，请重新登录。"
+                page_state = "missing_code"
             else:
                 result["code"] = code
-                body = "登录完成，可关闭此页面并回到对话。"
+                page_state = "success"
             self.send_response(200)
             self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("Referrer-Policy", "no-referrer")
+            self.send_header("X-Content-Type-Options", "nosniff")
             self.end_headers()
-            html = ("<html><body><h3>深知公文写作 · OAuth</h3><p>" + body + "</p></body></html>")
+            html = _callback_result_html(page_state)
             self.wfile.write(html.encode("utf-8"))
             done.set()
 

@@ -7,6 +7,7 @@
 - 深知可信搜索：通过 `scripts/dkag_search.py` 调用搜索接口获取政策、数据和案例素材。
 - 公文范文大纲：通过 `scripts/outline_reference.py` 在搜索前获取范文参考大纲和搜索建议。
 - 公文写作流程：由 `SKILL.md` 进行任务路由，按任务复杂度选择直接生成、追问、搜索、审查或严格流水线。
+- 搜索编排：默认走可信搜索优先编排（拆解查询/地域/税种/对比项、并发、合并去重、排序、内容/章节级覆盖审计与有限补搜）；缺口由宿主 Agent 决定是否使用其可用 WebSearch 工具补搜，结果经 `websearch_convert.py` 收集合并；MaaS `--search-channel webSearch` 仅作为可选 API 能力/回退，不是前提；深度搜索 V2 只作为最后兜底。详见 `reference/search_policy.md` 与 `reference/search_guide.md` 第五节。
 - 搜索策略：`reference/search_policy.md` 保留深知搜索逻辑、素材四分类和来源限制。
 - 任务路由：`reference/task_router.md` 定义简单任务、常规任务、复杂任务和高风险任务的处理方式。
 - 文种写法：`reference/genre_writing_notes.md` 按文种补充“怎么写、哪些不要补”，与 `reference/standards/*.md` 的格式标准配合使用。
@@ -84,9 +85,9 @@ https://open.dknowc.cn/open-api/maas/dependable/v2/search
 
 ## 版本说明
 
-当前版本基于 `3.10.2`。
+当前版本基于 `3.10.3`。
 
-检索通道：统一走脚本通道（`deep_query.py` / `dkag_search.py` / `outline_reference.py`，需 API Key）。当前版本 MCP「深知可信工作台」通道暂未启用。
+检索通道：统一走脚本通道（`trusted_orchestrator.py` / `dkag_search.py` / `deep_query.py` / `outline_reference.py`，需 OAuth 登录态或既有 API Key）。当前版本 MCP「深知可信工作台」通道暂未启用。WebSearch 补搜由执行 Skill 的宿主 Agent 决定使用其可用工具，结果经 `websearch_convert.py` 转换合并；MaaS `--search-channel webSearch` 仅作为可选 API 能力/回退，不是前提；宿主内置能力以目标宿主实测为准。
 
 ## 使用示例
 

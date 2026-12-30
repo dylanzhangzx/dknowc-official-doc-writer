@@ -29,74 +29,77 @@
 - 短公文：通知、函、请示、会议通知等，最多检索必要政策依据；没有明确依据需求时不检索。
 - 常规长材料：总结、方案、汇报材料等，优先使用用户材料；确需支撑时检索 1-3 个关键方向。
 - 研究型材料：调研报告、政策研究报告、产业研究报告等，可检索政策、数据、案例，但每类优先选择少量权威材料，不追求材料数量。
-- 多地比较或专题研究：允许系统检索，但应先列明范围，避免一次性铺开过多地域和主题。
+- 多地比较或专题研究：允许系统检索，但应先列明范围，避免一次性铺开过多地域和主题；多地域必须逐地推进，避免“一次多地域”造成接口报错或全国结果替代本地结果。
+
+**编排预算（3.10.3 起）**：默认并发 4、每任务总调用 ≤12 条、补搜最多 2 轮且每轮 ≤4 条；常规单地域任务可控制在 4–8 条，跨地域按地域拆分但不得无限扩张。深度兜底只在覆盖审计不达标时触发，默认 1–3 条缺口方向；已达标不得再跑。
 
 搜索完成后应做去冗余筛选，只将对正文判断有实质支撑的材料进入写作，不把全部搜索结果都写进正文或溯源核验报告。
 
 ## 搜索工具边界
 
-本 Skill 的素材搜索按**三阶段降级链执行**，统一走脚本通道（需 API Key；MCP 通道当前未启用）：
+本 Skill 的素材搜索按**「可信搜索优先编排 + 深度搜索兜底」**执行，统一走脚本通道（需 OAuth 登录态或旧 API Key，OAuth 优先；MCP 通道当前未启用）。**默认可信搜索即可完成；深度搜索不是首轮，反思搜索不进入默认路径。**
 
-**阶段一·首轮深度搜索（广度召回）**
-- 调用 `scripts/deep_query.py`（需 API Key）。
-- **接口版本**：**只用深度搜索 V2**（`--api v2`，反思类：规划→检索→反思→按需补检/查证→合并，返回 `data.检索文章` 为**已去重的最终集**，召回更强）。**更老的 `deep-query/v3` 已于 2026-12-14 移除**，不再作为可选或回退通道（v3 材料质量更差：同题实测无关材料 **21%** vs V2 **13%**，回退 v3 等于降级）；V2 报错/超时/召回为空时**直接改用可信搜索 `dkag_search.py --clean` 重搜该路**（见下方「回退顺序」节）。
-  - ⚠️ **V2 必须保住三分组**。V2 最终集没有子查询分组字段，三类材料只能靠请求侧 `searchType` 区分——所以**每路都要带 `--purpose`**，脚本会按 purpose 自动推导类型：
-    | 搜索目的 | 推导出的 searchType |
-    |---|---|
-    | 政策依据型 | `policy` |
-    | 数据支撑型 | `affair,qa` |
-    | 参考案例型 | `govSite` |
-    也可用 `--search-type` 显式指定（优先于 purpose 推导）。两样都不给会全开四类，三类材料混在一起、溯源报告无法分组。
-  - ⚠️ **不要手工删减 V2 调优参数**（areas 数组＋全渠道＋PROVISION 粒度＋8 段＋25000 预算已内置）。实测（2026-12-03）：删掉这些参数后 V2 只做约 2 组规划检索，召回明显弱于 v3。
+### 1. 任务拆解与检索计划（G1 确认后执行）
+
+- 从任务原文拆出：**地域**（单值；多地区必须逐地拆）、**时间**（无明确单一时点不传 `--time`）、**主体/文种**（通知/报告/政策说明/调研报告等）、**文种需要的证据方向**（政策依据/数据支撑/参考案例）、**对比项或税种等专题项**。
+- G1 仍只向用户展示 3 个方向的 3 条启动 query 并等待确认；**补搜不预先列方案**。确认后由 Agent 另存内部计划 `official-docs/input/search_plan_<任务>.json`（不展示脚本参数）：
+  - `task_id/task_text/subject/regions`；`requirements`（必达地域、主题/标题关键词、最少证据数、政策与非政策证据下限）；
+  - `initial_queries[]`（每条 `cid/route/purpose/query/region/search_type/search_channel`）；
+  - `supplement_rules[]`（按缺口键指定定向补搜 query）；
+  - `fallback.queries[]`（补搜后仍低覆盖时的深度兜底 query）；
+  - `budget`（`max_calls`、`max_rounds`、`max_supplement_calls_per_round`）与 `ranking`（排序偏好/噪声词）。
+- 每个方向可拆多条子查询（地域、税种、对比对象、政策/数据/案例角色）；启动 query 仍按「对象（含地域、时间）+关注方向」构句，不堆砌关键词、不列信息需求清单。内部计划不向用户展示，用户确认的仍是 3 条启动 query。
+
+### 2. 可信搜索优先编排（默认）
+
+- 调用：
   ```bash
-  # 默认（V2）；三路各自带 --purpose，脚本据此推导 searchType
-  python3 scripts/deep_query.py "搜索词" --service-area 地域 --purpose "政策依据型" \
-      --json-only --output deep_<任务>_政策.json
-  # V2 异常（报错/超时/召回为空）时：该路直接改用可信搜索重搜，不再回退 v3
-  python3 scripts/dkag_search.py "搜索词" --service-area 地域 --clean --search-type policy \
-      --json-only --output dkag_<任务>_政策.json
+  python3 scripts/trusted_orchestrator.py --plan official-docs/input/search_plan_<任务>.json \
+    --workdir <official-docs/search-results 下的任务运行目录> \
+    [--allow-deep-fallback]
+  # 报告默认写到 <workdir>/report.json；如需另存可加 --report（相对路径按 Skill 根解析，或给绝对路径）
   ```
-- 完整返回 JSON **立即落盘**到 `official-docs/search-results/deep_<任务>_<路名>.json` 并 `json.load` 校验，再转换：（文件名必须带任务标识——技能目录可能被多会话共享，固定路名会被并发覆盖）
-  ```bash
-  python3 scripts/deep_convert.py official-docs/search-results/deep_<任务>_<路名>.json --service-area 地域 --purpose "搜索目的"
-  ```
-  转换产物与 `--clean` 同构（顶层 `articles`、段落带 `id`）；真实返回**含快照（screenShotPath）、段落标题（标题链）、发布日期可信度**，如实保留；文章级文号字段 **writtenText** 已返回（`deep_convert.py` 映射为「发文字号」；部分文章携带，含少量公告类编号）。`deep_convert.py` 两种结构都认：v3 合并 `searches[].result` + `common_articles`（每篇带 `deep_group` 子查询分组）；V2 直接取 `检索文章`（**只读这一项，不再与 searches/common_articles 相加**，否则重复计数），材料类型写在 `deep_group_type`。
+- 默认并发 **4**（有效并发上限 4，可按限流降为 3 或串行）；CLI `--concurrency` 或计划 JSON 的 `concurrency` 超过 4 时，脚本**强制钳制为 4**，不按请求值启动；`report.json` 记录请求值 `concurrency_requested`、实际值 `concurrency`、上限 `concurrency_cap` 与 `concurrency_clamped`。单条请求超时 45 秒；每任务调用预算 ≤12 条、补搜最多 2 轮、每轮最多 4 条（按任务复杂度配置）。**预算用于防止补搜失控；不是让每条 query 平均分配次数的硬配额。**
+- 可信搜索参数：
+  - 政策依据路：`--search-type policy`（保留 `policyFiles` 与 `发文字号`，默认不关）。
+  - 数据支撑/参考案例路：`--search-type govSite --search-channel govSearch`。
+  - 政务事项、办事规则、流程口径：`--search-type affair`（无结果时不误判为额度异常）。
+  - `--clean`；`--search-type` **每次只传一个类型**，需要两类来源时分别调用再合并。
+  - 地域 `--service-area` **一次只传一个中文地名**（短名自动归一）；**多地域必须逐地各调用一次**；多地域 query 不传 area 会按全国/中国返回，不能替代逐地调用。默认不开启 `--top-area`（需要上级/国家材料时单列一条不带地域的上级政策 query）；区县不可靠时用城市 area + 区县关键词 + govSite/govSearch，仍缺再兜底。
+  - `--time` 只接受单个合法时间点，且时间过滤对结果影响不稳定；无明确时间点或结果骤减时省略，不把 `--time` 当默认必传参数。`policyLabels`、`validityFilter` 等未在脚本暴露的高级参数不作为默认流程。
+- **落盘**：每个子查询返回后立即把完整 JSON 落盘到 `official-docs/search-results/` 并校验；随后按文件名/query 独立记录。禁止把结果攒在对话里延迟落盘。
+- **合并、去重、排序**：每轮调用后用 `scripts/merge_search_results.py` 合并；`trusted_orchestrator.py` 自动去重并按 `ranking`（地域、标题/正文偏好、噪声词惩罚、主题命中）排序，生成 `merged.json`、`evidence_ranked.json`（选出供写作的证据，默认每任务 15 篇；多地域保证每个地域均衡名额）、`evidence.md` 与 `outline_seed.md`。**合并篇数不等于有效证据，不得用原始篇数替代覆盖判断。**
 
-**阶段二·可信搜索补搜（精准补强，缺口驱动）**
-- 深度搜索已在文章级返回文号（writtenText→发文字号），**补搜一律按缺口驱动**：深搜已召回关键政策文件且文号字段非空时不必补；仍缺关键文件/政策原文/数据口径时才补（政策路 `--search-type policy`），数据/案例同理。
-- 补搜走可信搜索脚本 `dkag_search.py --clean`（参数见本文件执行命令节）。
-- 补搜产物与深度搜索产物合并（`merge_search_results.py`）后进入素材分类；合并后按现有流程（素材四分类、研究资料、溯源报告）执行。
+### 3. 覆盖审计与补搜（默认最多 2 轮）
 
-**阶段三·公开网络检索（联网降级，缺口仍存时）**
-- **触发判据（"搜不到"三判据，任一命中且补搜后仍未闭环）**：①无结果（某关键方向 `articles=[]`）；②核心事实无直接支撑（政策依据、关键数据、案例做法在已召回材料中找不到可支撑正文的内容）；③结果与任务方向不一致（问甲召回乙）。不得因"有返回条数"就停止降级。
-- **两步执行**：
-  1. **联网模式**（同一接口、独立调用、不与库内路混传）：
-     ```bash
-     python3 scripts/dkag_search.py "用户问题或缺口方向" --search-channel webSearch --clean --output web_路名.json
-     ```
-     返回互联网网页正文段落＋源网址（可溯源到原段）；文章自动标 `非官方来源`，数据权威性为"非权威"。
-  2. **宿主 WebSearch**（联网模式仍无支撑时）：用宿主自带的 WebSearch 工具检索，结果先落 `official-docs/search-results/websearch_raw.json`（统一契约 `{"query": "...", "results": [{"title", "url", "content", "published_at"?, "source"?}]}`；只有标题+链接、没有 content/snippet 的条目会被转换器丢弃，只能当线索），再转换合并：
-     ```bash
-     python3 scripts/websearch_convert.py official-docs/search-results/websearch_raw.json --query "检索词" -o websearch_converted.json
-     python3 scripts/merge_search_results.py 库内路.json web_路名.json websearch_converted.json --output merged_<任务>.json
-     ```
-- **合并权威优先**：同一材料同时有库内官方记录与外部记录时，官方记录整体胜出（与输入顺序无关）；外部段落、字段、通道标记不进官方卡——`merge_search_results.py` 自动处理，无需手工干预。
-- **引用纪律**：有原段（库内/联网模式）的优先于宿主 WebSearch 结果；引用联网材料前剥离网页模板文字（导航/客服电话/面包屑）；外部材料只补库内缺失的参考线索，核心结论仍以官方材料为主。
-- **禁止**：跳过库内直接联网；只把 WebSearch 结果写进聊天回复、不落 JSON/不进报告；把联网结果当"已核验"交付而不标注。
+- 每轮合并后审计：必达地域是否每地有本地证据、主题/标题关键词是否命中、政策证据是否≥下限、数据/案例（非政策）证据是否≥下限、总证据是否足够。覆盖结果写入 `report.json` 的 `assessment`。
+- 缺口即触发下一轮补搜（每轮不超过预算上限）：`missing_region` 补该地域政策/案例；`missing_topic`/`missing_title_topic` 用专题短 query 补；`missing_policy` 补政策；`missing_data_case` 补 govSite 案例；`missing_case_region` 补该地域案例。每条补搜记录 `reason`、耗时、篇数与字节。
+- 补搜是自动的边界内行为，不逐次打断用户；但**需要新地域或联网降级时仍按「补搜自主与越界确认」停下确认**。
+- 若补搜后覆盖达标、证据具备，直接进入素材分类/写作；**不得再为“保险”多跑深度搜索**。
+- **失败与额度（硬规则）**：任一路 `quota_exhausted=true` 时，**立即停止整批**，不重试该路、不再调用任何路、不进入补搜/WebSearch/深搜兜底；编排器以非 0 退出（退出码 2），`report.json` 标明 `quota_exhausted=true` / `stopped_reason=quota_exhausted`，按额度规则引导用户处理。**非额度技术失败**的路可在 `max_calls` 预算内**单独串行重试一次**（每路仅一次；重试也受预算约束）；重试后仍失败或限流降级后仍失败，属**不可恢复技术失败**：停止后续补搜/WebSearch/深搜，`report.json` 标明 `technical_failure=true` / `stopped_reason=technical_failure`，编排器非 0 退出（退出码 3），调用 Agent 不得仅凭返回码当作完整成功；空结果/素材不足属覆盖缺口，不按技术失败重试，走覆盖审计与补搜。
+- **限流降级（硬规则）**：默认并发 4；识别到 429 / `rate limit` / “限流/请求过于频繁”文本或注入 `rate_limited` 信号时，先降到 3 并发；再次命中或初始并发≤3 时回退**逐路串行**；已发出的并发任务只收结果、不再追加，重试始终串行。多路同时限流时回退串行，不反复并行。
 
-共同约束：query 构造（对象+关注方向，不列举信息需求）、素材四分类、补搜规则、地域边界在三阶段完全一致；统一走脚本通道。除上述降级链外，禁止默认使用以下工具或方式替代深知搜索：
-- 浏览器搜索 / 公开官网抓取 / 通用搜索引擎直接当素材来源
+### 3.1 宿主可用 WebSearch 补搜（由宿主 Agent 决定工具；深度兜底之前）
 
-只有用户明确授权“改用 Web 搜索”“不用深知搜索，网上查”等场景，才可在降级链之外使用外部搜索；此时同样走阶段三的转换合并管线与标注口径。外部搜索结果不得伪装为深知搜索素材。
+- 可信补搜后仍有低覆盖/低置信缺口（尤其是基层/乡镇/专项材料、地方主依据、税种内容段）时，**由执行 Skill 的宿主 Agent 自行决定是否调用其可用的 WebSearch 工具，再决定是否需要深度**。**Skill 不限定具体 WebSearch 提供方，也不要求必须有 MaaS webSearch 或任何固定工具**；工具选择、调用方式与可用性由宿主负责。
+- Skill 侧只负责：何时补搜、查询怎么构造（含区县必须带省市）、结果如何收集/合并/去重、内容/章节级覆盖审计、深搜最后兜底。宿主工具结果先按统一契约 `{"query","results":[{"title","url","content",...}]}` 落盘，再 `websearch_convert.py` 转换、`merge_search_results.py` 合并；外部材料标「非官方来源」/非权威；**模型汇总 answer 不作为证据**。宿主内置能力以目标宿主实测为准，不得把未验证入口写成宿主能力。
+- **MaaS `--search-channel webSearch` 是 Skill 可选的 API 能力/回退**：宿主无可用 WebSearch 或需要 API 补充时，可调用 `dkag_search.py "缺口方向" --service-area 地域 --search-channel webSearch --clean`（服务端返回 `深知可信搜索·联网` 标记及非官方来源口径）；**它不是前提，不替代宿主 WebSearch；Skill 不硬编码要求调用它**。
+- **内容/章节级审计**：不能只因为标题缺少某词就直接判缺口。税收/政策专题须看官方文件正文/章节是否覆盖（如增值税、企业所得税、土地增值税、计税依据）；基层调研须看乡镇实践标题/正文；同时核对来源域名/机构权威性、地域口径、时效。
+- 若 WebSearch 补搜后内容级覆盖达标，进入素材分类/写作，**不调用深度**；只有仍缺关键法定原文/穷举覆盖/特定乡镇或关键事实时，才进入下一节深度兜底。WebSearch 的外部材料只补缺失、官方优先，并按外部来源规则标注；不引入额外评分体系或把未验证入口写成生产路由。
 
-如果深知搜索**脚本或接口异常**（error/ret 码异常/网络/限流），按「搜索异常处理」节执行；**空结果或素材不足不是异常**，按"搜不到"三判据走阶段三降级，降级后仍缺的才停下向用户说明缺口。
+### 4. 深度搜索兜底（默认不触发）
 
-**阶段一某一路深度搜索失败时的回退顺序（一级，直接就低一档，不得跳级）：**
+- 触发条件（必须同时满足）：**可信补搜与宿主可用 WebSearch 补搜后仍存在低覆盖/低置信缺口**（如关键法定原文/穷举/特定乡镇或对象缺失、关键证据无直接支撑），且无法通过继续补充可信/WebSearch 解决。仅在此时给编排器加 `--allow-deep-fallback`，或由 Agent 针对缺口方向手工调用 `scripts/deep_query.py --api v2`；**调用次数控制在 1–3 条缺口 query，不得把 3 路全套重跑当默认**。 深搜单条超时独立于可信搜索：编排器默认 `--deep-timeout 600` 秒（与 `deep_query.py` 默认 600s 对齐；部分链路需 3–10 分钟），不得用可信搜索的 45s 超时截断深搜。
+- 深搜通道仍只用 **V2**（`deep_query.py --api v2`，反思类接口，返回 `数据.检索文章` 已去重最终集）；更老的 `deep-query/v3` 已移除，不得回退。API Key/额度异常照旧按错误处理；**技术异常不自动改用外部搜索**。
+- 深搜结果必须经 `deep_convert.py` 转换后并入同一材料池；保留原 `--purpose`，并记录触发原因、调用次数、耗时与新增证据数。兜底后仍有缺口，如实告知用户缺口/口径待核实，再按「搜不到三判据」进入公开网络降级（阶段三）。
+- **明令禁止**：默认首轮跳过可信搜索直接 `deep_query`；把深度/反思接口当常规查询；因内部偏好（而非覆盖审计不达标）调用深度兜底。
 
-1. **直接改用可信搜索**：该路 V2 报错、超时（默认 600 秒）、召回为空或关键事实无支撑时，改用 `dkag_search.py --clean` 重搜该路素材类型（不同通道、产物同样进同一合并池）。
-2. **（已取消）不再回退旧接口 `deep-query/v3`**：v3 是更老的深度搜索接口，同题实测无关材料 21%（V2 为 13%），回退 v3 属**降级不升保障**；2026-12-14 决定移除该分支。
+### 5. 公开网络降级（阶段三，仍缺核心事实时）
 
-**只回退失败的那一路**，其他路不受影响、不整批回退；回退产物一律进入同一合并池，并保留原 `--purpose` 以维持三分组。两级都不成，按阶段三「公开网络检索降级」处理。
+- 触发判据仍为"搜不到"三判据（无结果/无直接支撑/方向不一致），且仅在可信编排与必要的深度兜底后仍未闭环。
+- 宿主可用 WebSearch 仍无支撑时，可由宿主 Agent 选择其可用 WebSearch 工具，或使用可选的 MaaS `scripts/dkag_search.py --search-channel webSearch --clean` API 回退；结果先落盘 `websearch_raw.json` → `websearch_convert.py` → `merge_search_results.py`；外部材料标记「非官方来源」，只补缺失、官方优先。命令与边界见下文「外部联网材料使用边界」。
+
+共同约束：query 构造（对象+关注方向，不列举信息需求）、素材四分类、补搜规则、地域边界在各阶段完全一致；统一走脚本通道。除上述降级链外，禁止默认使用浏览器搜索、公开官网抓取、通用搜索引擎直接作为素材来源；只有用户明确授权“改用 Web 搜索”等场景才可走阶段三管线并标注。
 
 ## 外部联网材料使用边界（阶段三产物）
 
@@ -197,14 +200,14 @@ query 从**任务对象**出发构造——不从素材类目出发，也不从�
 
 ## 搜索执行节奏
 
-同一次搜索方案内的多个搜索项默认并行执行（早前要求串行是因为并行会导致接口返回的知识专库链接错乱，该链接已不再进入溯源核验报告，障碍消除）：
+同一次搜索方案内的多个搜索项由 `trusted_orchestrator.py` 并发执行；默认并发 4，接口限流/异常时降为 3 或逐路串行，不得无上限并发；CLI 或计划 JSON 请求超过 4 时由脚本强制钳制为 4，不按请求值启动。
 
-- 每路搜索必须独立输出 JSON 文件（`--output` 分开命名），搜索目的独立传 `--purpose`；文件与目的一一对应，异常定位与溯源报告按 `search_key` 分组不因并行受影响。
-- **结果即时落地是并行的前提，与路数无关**：每路调用返回后**立即**把完整返回 JSON 原样落盘并 `json.load` 校验通过，才发起下一路。**禁止"先把结果攒在对话里、整批完成后统一落盘"**——宿主对工具结果有清理机制，延迟落盘会"过期"丢失，路数越多越容易整批拿不到结果。
-- 单次并行的路数上限为 4 路；超过时分批执行，上一批全部**落盘校验通过**后再发下一批——"上一批完成"以每路 JSON 文件存在且校验通过为准，不以"调用已返回"为准。
-- 并行结束后逐路检查结果 JSON（`error` / `articles` 为空 / 字段异常），失败的路可单独串行重试一次，不得整批反复重发；落盘失败的路当场按落盘规则重写，不依赖从执行轨迹恢复（轨迹恢复只是最后手段，非常规路径）。
+- 每条子查询独立输出 JSON 文件（`--output` 分开命名），搜索目的独立传 `--purpose`；文件与查询一一对应，异常定位与溯源报告按 `search_key` 分组不因并行受影响。
+- **结果即时落地**：每个子查询返回后由编排器立即把完整返回 JSON 落盘并校验，再进入合并；禁止把结果只攒在对话里、整批完成后才落盘。并发时以每个子进程独立的输出文件为准，全部完成后统一校验，缺失或非法单路单独重试一次。
+- 单次并行调用上限为 **4**；超过时分批执行。失败的路可单独串行重试一次，不得整批反复重发。
 - 任意一路出现额度或余额用尽（`quota_exhausted=true`）时整批立即停止，按额度规则引导用户处理，其余路不再发起。
-- 平台或接口明显限流（多路同时报错）时，回退为逐路串行执行，不反复尝试并行。
+- 平台或接口明显限流（多路同时报错）时，回退为逐路串行执行，不反复尝试并行；技术异常按「搜索异常处理」暂停，不自动触发联网降级。
+- 覆盖审计每轮结束执行一次；补搜轮次与原因写入 `report.json`。覆盖达标后立即停止检索，补搜轮次/预算用尽仍低覆盖才按深度兜底规则处理。
 
 ## 搜索异常处理
 
@@ -280,43 +283,46 @@ query 从**任务对象**出发构造——不从素材类目出发，也不从�
 
 ## 执行命令
 
-单次搜索：
+**默认：可信搜索优先编排（推荐入口）**
 
 ```bash
-python3 scripts/dkag_search.py "搜索词" --service-area 地域 --time 2025年 --clean --output result_地域.json
+# 1) 先将 G1 确认后的内部计划写入 official-docs/input/search_plan_<任务>.json
+# 2) 并发检索 + 去重 + 覆盖审计 + 自动补搜 + 排序；默认不触发深度兜底
+python3 scripts/trusted_orchestrator.py \
+  --plan official-docs/input/search_plan_<任务>.json \
+  --workdir <official-docs/search-results 下的任务运行目录> \
+# 补搜后仍低覆盖/低置信时，才加 --allow-deep-fallback 走缺口方向深搜 V2 兜底
 ```
 
-如无明确单个时间点，省略 `--time`：
+编排器内部按 `route` 映射参数执行 `dkag_search.py --clean`：
 
 ```bash
-python3 scripts/dkag_search.py "搜索词" --service-area 地域 --clean --output result_地域.json
-```
-
-多次搜索合并：
-
-```bash
-python3 scripts/merge_search_results.py result1.json result2.json --output merged.json
-```
-
-如需要补充政策文件全称或发文字号，可用文章标题补搜一次（规范性文件清单默认返回，从中取 writtenText 文号）。
-
-政策依据型搜索：
-
-```bash
+# 政策依据路（一次一个 search-type，可逐地域/逐税种拆分）
 python3 scripts/dkag_search.py "搜索词" --service-area 地域 --search-type policy --clean --output result_policy.json
-```
-
-政府站点动态、数据和案例搜索：
-
-```bash
+# 数据支撑/参考案例路
 python3 scripts/dkag_search.py "搜索词" --service-area 地域 --search-type govSite --search-channel govSearch --clean --output result_govsite.json
-```
-
-政务事项、办事口径搜索：
-
-```bash
+# 政务事项/办事口径路
 python3 scripts/dkag_search.py "搜索词" --service-area 地域 --search-type affair --clean --output result_affair.json
 ```
+
+- 常规单地域任务不要拆散成过多零碎调用（默认 4–8 条）；跨地域按地域拆分；多地域逐地调用，绝不把多个地名塞进一个 `--service-area`。
+- 无明确单个时间点时省略 `--time`；如确需时间点，只用单个 `YYYY年`/`YYYY年MM月`/`YYYY年MM月DD日`，不传范围；时间过滤导致异常降召回时停用并记录。
+- 需要补充政策文件全称或发文字号时，用缺口驱动的标题补搜一次；`policyFiles` 默认返回，不为此额外重跑整批。
+
+**深度兜底（仅覆盖审计不达标时）**
+
+```bash
+# 默认不使用；仅当补搜轮次/预算用尽且仍低覆盖/低置信，由编排器 --allow-deep-fallback
+# 或 Agent 针对缺口方向手工调用（1–3 条缺口 query，不重跑 3 路全套）
+python3 scripts/deep_query.py "缺口方向 query" --service-area 地域 --purpose "缺口方向目的" \
+  --json-only --output deep_<任务>_<缺口路名>.json
+python3 scripts/deep_convert.py official-docs/search-results/deep_<任务>_<缺口路名>.json \
+  --service-area 地域 --purpose "缺口方向目的"
+```
+
+- 深搜仅用 V2（`--api v2`）；`deep-query/v3` 已移除，不重新加入；传统“3 路深搜首轮”不再作为默认。
+- 兜底结果转换后与原可信合并产物再合并、再审计；仍缺才进入公开网络降级（阶段三，联网模式 → 宿主 WebSearch），外部材料按原规则标注。
+- 多次结果合并仍用 `python3 scripts/merge_search_results.py <files...> --output merged.json`；编排器自动执行，无需重复手工 merge。
 
 ## 素材四分类
 
